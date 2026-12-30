@@ -5,7 +5,8 @@ use std::sync::{Arc, Mutex};
 use shelfy::adapters::existence::{CachedExistenceChecker, DEFAULT_TTL};
 use shelfy::adapters::store::{JsonStore, LoadOutcome, StorePaths};
 use shelfy::adapters::windows::{
-    FileExistenceChecker, FileLogger, ShellLauncher, SystemClock, Win32HotkeyHoldState,
+    FileExistenceChecker, FileLogger, RunKeyStartup, ShellLauncher, SystemClock,
+    Win32HotkeyHoldState,
 };
 use shelfy::hotkey::{self, HotkeySpec};
 use shelfy::ports::{settings_keys, AppLogger, SettingsRepository};
@@ -22,6 +23,7 @@ pub struct AppState {
     pub existence: CachedExistenceChecker<FileExistenceChecker>,
     pub hotkey_hold: Win32HotkeyHoldState,
     pub clock: SystemClock,
+    pub startup: RunKeyStartup,
     pub logger: FileLogger,
     /// 読み込みで何が起きたか。起動直後に画面へ伝える。
     pub load_outcome: LoadOutcome,
@@ -61,6 +63,7 @@ impl AppState {
             launcher: ShellLauncher,
             existence: CachedExistenceChecker::new(FileExistenceChecker, DEFAULT_TTL),
             clock: SystemClock,
+            startup: RunKeyStartup::default(),
             logger,
             load_outcome,
             hotkey_warning: Mutex::new(None),

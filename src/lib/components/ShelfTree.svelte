@@ -19,8 +19,7 @@
 
 {#each nodes as node (node.shelf.id)}
   <button
-    class="navrow"
-    class:selected={node.shelf.id === selectedId}
+    class={["navrow", { selected: node.shelf.id === selectedId }]}
     style="--depth: {depth}"
     title={node.shelf.name}
     aria-current={node.shelf.id === selectedId ? "true" : undefined}

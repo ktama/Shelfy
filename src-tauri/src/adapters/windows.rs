@@ -9,10 +9,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use time::OffsetDateTime;
-use windows_sys::Win32::Foundation::{ERROR_SUCCESS, HWND};
+use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, HWND};
 use windows_sys::Win32::System::Registry::{
-    RegCloseKey, RegGetValueW, RegNotifyChangeKeyValue, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER,
-    HKEY_LOCAL_MACHINE, KEY_NOTIFY, REG_NOTIFY_CHANGE_LAST_SET, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
+    RegCloseKey, RegDeleteKeyValueW, RegGetValueW, RegNotifyChangeKeyValue, RegOpenKeyExW,
+    RegSetKeyValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_NOTIFY,
+    REG_NOTIFY_CHANGE_LAST_SET, REG_SZ, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
@@ -22,7 +23,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON,
 
 use crate::domain::{Item, ItemType};
 use crate::hotkey::HotkeySpec;
-use crate::ports::{AppLogger, Clock, ExistenceChecker, HotkeyHoldState, ItemLauncher};
+use crate::ports::{
+    AppLogger, Clock, ExistenceChecker, HotkeyHoldState, ItemLauncher, StartupRegistrar,
+};
 
 fn to_wide(s: impl AsRef<OsStr>) -> Vec<u16> {
     s.as_ref().encode_wide().chain(std::iter::once(0)).collect()
@@ -152,6 +155,83 @@ impl HotkeyHoldState for Win32HotkeyHoldState {
     }
 }
 
+// ---------------------------------------------------------------- サインイン時の起動
+
+/// サインイン時に起動されたことを示す引数。ウィンドウを出さずに常駐する。
+pub const BACKGROUND_ARG: &str = "--background";
+
+/// サインイン時に起動するものを Windows が読むキー
+const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const RUN_VALUE: &str = "Shelfy";
+
+/// レジストリの Run キーへの登録。利用者ごとのキーなので、管理者の権限は要らない。
+pub struct RunKeyStartup {
+    subkey: String,
+}
+
+impl Default for RunKeyStartup {
+    fn default() -> Self {
+        Self {
+            subkey: RUN_KEY.to_string(),
+        }
+    }
+}
+
+impl StartupRegistrar for RunKeyStartup {
+    fn registered(&self) -> Option<String> {
+        read_registry_string(HKEY_CURRENT_USER, &self.subkey, RUN_VALUE)
+            .and_then(|command| exe_of(&command))
+    }
+
+    fn register(&self, exe: &str) -> Result<(), String> {
+        let subkey = to_wide(&self.subkey);
+        let value = to_wide(RUN_VALUE);
+        // 空白を含むパスでも 1 つの実行ファイルとして読まれるよう、引用符で囲む
+        let command = to_wide(format!("\"{exe}\" {BACKGROUND_ARG}"));
+        let status = unsafe {
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                subkey.as_ptr(),
+                value.as_ptr(),
+                REG_SZ,
+                command.as_ptr().cast(),
+                std::mem::size_of_val(command.as_slice()) as u32,
+            )
+        };
+        registry_result(status)
+    }
+
+    fn unregister(&self) -> Result<(), String> {
+        let subkey = to_wide(&self.subkey);
+        let value = to_wide(RUN_VALUE);
+        let status =
+            unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, subkey.as_ptr(), value.as_ptr()) };
+        // もともと無ければ、消えているのと同じ
+        if status == ERROR_FILE_NOT_FOUND {
+            return Ok(());
+        }
+        registry_result(status)
+    }
+}
+
+fn registry_result(status: u32) -> Result<(), String> {
+    if status == ERROR_SUCCESS {
+        Ok(())
+    } else {
+        Err(std::io::Error::from_raw_os_error(status as i32).to_string())
+    }
+}
+
+/// コマンドラインの先頭にある実行ファイル。`register` が書く、引用符で囲んだ形を読む。
+fn exe_of(command: &str) -> Option<String> {
+    let command = command.trim();
+    let exe = match command.strip_prefix('"') {
+        Some(rest) => rest.split('"').next().unwrap_or(rest),
+        None => command,
+    };
+    (!exe.is_empty()).then(|| exe.to_string())
+}
+
 // ---------------------------------------------------------------- ログ
 
 /// 追記だけを行うログ。書き込みに失敗してもアプリの動作に影響させない。
@@ -207,7 +287,7 @@ impl AppLogger for FileLogger {
 /// WebView2 ランタイムの版数。無ければ `None`。
 ///
 /// この構成で唯一、実行環境に前提を置く箇所であり、
-/// 黙って落ちないよう起動前に確かめる（ARCHITECTURE.md 第 8.4 節）。
+/// 黙って落ちないよう起動前に確かめる（ARCHITECTURE.md 第 8.5 節）。
 pub fn webview2_version() -> Option<String> {
     const CLIENT: &str = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
     let candidates = [
@@ -428,5 +508,36 @@ mod tests {
         // CI の環境にはテーマのキーが無いことがあるので、開けるかどうかは問わない。
         // 開けた場合に、閉じるところまで落ちずに済むことだけを見る。
         drop(ThemeSettingsWatch::open());
+    }
+
+    /// 実際の Run キーには触れず、試験用のキーで往復を確かめる。
+    #[test]
+    fn a_startup_registration_can_be_written_read_and_removed() {
+        let subkey = format!("Software\\ShelfyTest-{}", uuid::Uuid::new_v4());
+        let startup = RunKeyStartup {
+            subkey: subkey.clone(),
+        };
+        let exe = r"C:\Program Files\棚\shelfy.exe";
+
+        assert_eq!(startup.registered(), None);
+        assert_eq!(startup.unregister(), Ok(()), "無いものを消しても失敗しない");
+
+        startup.register(exe).unwrap();
+        let command = read_registry_string(HKEY_CURRENT_USER, &subkey, RUN_VALUE);
+        let registered = startup.registered();
+        startup.unregister().unwrap();
+        let after = startup.registered();
+
+        let subkey_w = to_wide(&subkey);
+        unsafe {
+            windows_sys::Win32::System::Registry::RegDeleteKeyW(
+                HKEY_CURRENT_USER,
+                subkey_w.as_ptr(),
+            );
+        }
+
+        assert_eq!(command.unwrap(), format!("\"{exe}\" --background"));
+        assert_eq!(registered.as_deref(), Some(exe));
+        assert_eq!(after, None);
     }
 }

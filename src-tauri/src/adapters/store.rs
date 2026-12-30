@@ -426,24 +426,6 @@ impl ItemRepository for JsonStore {
         found
     }
 
-    fn search(&self, text: &str) -> Vec<Item> {
-        let needle = text.to_lowercase();
-        self.inner
-            .lock()
-            .unwrap()
-            .items
-            .values()
-            .filter(|i| {
-                i.display_name().to_lowercase().contains(&needle)
-                    || i.target().to_lowercase().contains(&needle)
-                    || i.memo()
-                        .map(|m| m.to_lowercase().contains(&needle))
-                        .unwrap_or(false)
-            })
-            .cloned()
-            .collect()
-    }
-
     fn recent(&self, count: usize) -> Vec<Item> {
         let mut found: Vec<Item> = self
             .inner

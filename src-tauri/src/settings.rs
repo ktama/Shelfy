@@ -6,9 +6,11 @@ use serde::Deserialize;
 use tauri::{LogicalSize, Manager, State};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 
+use shelfy::adapters::windows::FileExistenceChecker;
 use shelfy::hotkey::{self, HotkeySpec};
 use shelfy::ports::{settings_keys, AppLogger, HotkeyRegistrar, SettingsRepository};
 use shelfy::usecases::settings::change_hotkey;
+use shelfy::usecases::startup::set_launch_at_sign_in;
 
 use crate::mutations::{read_only_message, SimpleResult};
 use crate::state::AppState;
@@ -20,6 +22,7 @@ pub struct SettingsInput {
     pub window_width: f64,
     pub window_height: f64,
     pub start_minimized: bool,
+    pub launch_at_sign_in: bool,
     pub recent_items_count: usize,
 }
 
@@ -134,10 +137,34 @@ pub fn save_settings(
 
     state.flush();
 
+    let mut message = note.unwrap_or_else(|| "設定を保存しました。".into());
+    if let Err(e) = apply_launch_at_sign_in(&state, settings.launch_at_sign_in) {
+        state
+            .logger
+            .warn(&format!("サインイン時の起動を変更できませんでした: {e}"));
+        message.push_str("サインイン時の起動は変更できませんでした。");
+    }
+
     SimpleResult {
         ok: true,
-        message: Some(note.unwrap_or_else(|| "設定を保存しました".into())),
+        message: Some(message),
     }
+}
+
+fn apply_launch_at_sign_in(state: &AppState, wanted: bool) -> Result<(), String> {
+    set_launch_at_sign_in(
+        &state.startup,
+        &FileExistenceChecker,
+        &current_exe()?,
+        wanted,
+    )
+}
+
+/// いま動いている実行ファイルのパス
+pub fn current_exe() -> Result<String, String> {
+    std::env::current_exe()
+        .map(|path| path.to_string_lossy().into_owned())
+        .map_err(|e| e.to_string())
 }
 
 /// ウィンドウを隠す前に、そのときの大きさを覚えておく。

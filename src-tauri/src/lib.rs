@@ -10,6 +10,7 @@ pub mod adapters;
 pub mod domain;
 pub mod hotkey;
 pub mod ports;
+pub mod text;
 pub mod usecases;
 
 #[cfg(any(test, feature = "testing"))]

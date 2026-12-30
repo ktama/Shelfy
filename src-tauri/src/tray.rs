@@ -1,4 +1,4 @@
-//! トレイアイコン（doc/ARCHITECTURE.md 第 8.3 節、doc/DESIGN.md 第 10 節）。
+//! トレイアイコン（doc/ARCHITECTURE.md 第 8.4 節、doc/DESIGN.md 第 10 節）。
 
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem};

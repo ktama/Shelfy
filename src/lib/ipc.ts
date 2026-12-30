@@ -31,6 +31,8 @@ export type SettingsView = {
   windowWidth: number;
   windowHeight: number;
   startMinimized: boolean;
+  /** サインイン時に起動するか。Windows の登録の有無を映す。 */
+  launchAtSignIn: boolean;
   recentItemsCount: number;
 };
 

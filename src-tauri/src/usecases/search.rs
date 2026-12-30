@@ -1,16 +1,18 @@
 //! 検索（doc/SPECIFICATION.md 第 5 節）
 
-use std::collections::HashSet;
+use std::cmp::Reverse;
+use std::collections::HashMap;
 
 use crate::domain::{Item, ItemId, ItemType, ShelfId};
 use crate::ports::{ItemRepository, ShelfRepository};
+use crate::text::{fold, fold_width};
 use crate::usecases::items::{group_by_shelf, with_shelf_names, ItemWithShelf};
 
 /// 検索文字列を解析した結果
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SearchQuery {
-    /// プレフィックスを持たないトークンを空白 1 個で連結したもの
-    pub free_text: String,
+    /// プレフィックスを持たないトークン。すべてを満たすものを探す。
+    pub terms: Vec<String>,
     /// `box:` Shelf 名の部分一致
     pub shelf_filter: Option<String>,
     /// `type:` 種別の完全一致
@@ -22,7 +24,7 @@ pub struct SearchQuery {
 impl SearchQuery {
     /// 条件が 1 つも指定されていない
     pub fn is_empty(&self) -> bool {
-        self.free_text.trim().is_empty()
+        self.terms.is_empty()
             && self.shelf_filter.is_none()
             && self.type_filter.is_none()
             && self.in_shelf_filter.is_none()
@@ -31,11 +33,11 @@ impl SearchQuery {
     /// 空白で区切ったトークン列として解析する。
     /// 同じプレフィックスが複数あれば最後の指定が有効になる。
     /// プレフィックスの後ろが空のトークンは無視する。
+    /// プレフィックスが全角で入力されても読めるよう、先に字の幅を揃える。
     pub fn parse(text: &str) -> Self {
-        let mut free = Vec::new();
         let mut query = SearchQuery::default();
 
-        for token in text.split_whitespace() {
+        for token in fold_width(text).split_whitespace() {
             if let Some(value) = strip_prefix_ci(token, "box:") {
                 if !value.is_empty() {
                     query.shelf_filter = Some(value.to_string());
@@ -49,11 +51,10 @@ impl SearchQuery {
                     query.in_shelf_filter = Some(value.to_string());
                 }
             } else {
-                free.push(token);
+                query.terms.push(token.to_string());
             }
         }
 
-        query.free_text = free.join(" ");
         query
     }
 }
@@ -70,7 +71,7 @@ fn strip_prefix_ci<'a>(token: &'a str, prefix: &str) -> Option<&'a str> {
 }
 
 /// 検索する。
-/// フリーテキストは表示名、参照先、メモ、所属 Shelf 名のいずれかに部分一致すれば該当とする。
+/// すべての語が、表示名、参照先、メモ、所属 Shelf 名のいずれかに見つかれば該当とする。
 /// 絞り込みは、その結果に対して全て満たす形で適用する。
 pub fn search_items(
     items: &dyn ItemRepository,
@@ -82,63 +83,70 @@ pub fn search_items(
         return Vec::new();
     }
 
-    let all_shelves = shelves.all();
+    let terms: Vec<String> = query.terms.iter().map(|t| fold(t)).collect();
+    let shelf_filter = query.shelf_filter.as_deref().map(fold);
+    let in_shelf_filter = query.in_shelf_filter.as_deref().map(fold);
+    // 既知の 3 種以外は絞り込みに使わない
+    let wanted_type = query.type_filter.as_deref().and_then(ItemType::from_filter);
+    let shelf_names: HashMap<ShelfId, String> = shelves
+        .all()
+        .iter()
+        .map(|s| (s.id(), fold(s.name())))
+        .collect();
 
-    // フリーテキストが空なら全件を対象にし、絞り込みだけを適用する
-    let mut found: Vec<Item> = if query.free_text.is_empty() {
-        items.all()
-    } else {
-        let mut hits = items.search(&query.free_text);
-        let mut seen: HashSet<ItemId> = hits.iter().map(|i| i.id()).collect();
-
-        // Shelf 名に一致した場合、その Shelf の Item をまとめて加える
-        let matching_shelves: Vec<ShelfId> = all_shelves
-            .iter()
-            .filter(|s| contains_ci(s.name(), &query.free_text))
-            .map(|s| s.id())
-            .collect();
-
-        for shelf_id in matching_shelves {
-            for item in items.by_shelf(shelf_id) {
-                if seen.insert(item.id()) {
-                    hits.push(item);
-                }
+    let mut ranks: HashMap<ItemId, u32> = HashMap::new();
+    let mut found = items.all();
+    found.retain(|item| {
+        let shelf_name = shelf_names.get(&item.shelf_id()).map_or("", String::as_str);
+        if wanted_type.is_some_and(|t| item.item_type() != t)
+            || shelf_filter
+                .as_ref()
+                .is_some_and(|f| !shelf_name.contains(f))
+            || in_shelf_filter.as_ref().is_some_and(|f| shelf_name != f)
+        {
+            return false;
+        }
+        match rank_of(item, shelf_name, &terms) {
+            Some(rank) => {
+                ranks.insert(item.id(), rank);
+                true
             }
+            None => false,
         }
-        hits
-    };
+    });
 
-    if let Some(type_name) = &query.type_filter {
-        // 既知の 3 種以外は絞り込みに使わない
-        if let Some(wanted) = ItemType::from_filter(type_name) {
-            found.retain(|i| i.item_type() == wanted);
-        }
+    let mut found = group_by_shelf(with_shelf_names(shelves, found));
+    // 語が無ければ一致の良さに差がない。棚ごとにまとめたまま返す。
+    if !terms.is_empty() {
+        // 安定な並べ替えなので、同点のものは棚ごとの順を保つ
+        found.sort_by_key(|r| (ranks[&r.item.id()], Reverse(r.item.last_accessed_at())));
     }
-
-    if let Some(name) = &query.shelf_filter {
-        let matching: HashSet<ShelfId> = all_shelves
-            .iter()
-            .filter(|s| contains_ci(s.name(), name))
-            .map(|s| s.id())
-            .collect();
-        found.retain(|i| matching.contains(&i.shelf_id()));
-    }
-
-    if let Some(name) = &query.in_shelf_filter {
-        let matching: HashSet<ShelfId> = all_shelves
-            .iter()
-            .filter(|s| s.name().eq_ignore_ascii_case(name) || s.name() == name)
-            .map(|s| s.id())
-            .collect();
-        found.retain(|i| matching.contains(&i.shelf_id()));
-    }
-
-    group_by_shelf(with_shelf_names(shelves, found))
+    found
 }
 
-/// 大文字小文字を区別しない部分一致。パターン文字は普通の文字として扱う。
-fn contains_ci(haystack: &str, needle: &str) -> bool {
-    haystack.to_lowercase().contains(&needle.to_lowercase())
+/// 一致の良さ。小さいほど良い。見つからない語が 1 つでもあれば `None`。
+/// 段階は doc/SPECIFICATION.md 第 7.3 節で決めている。
+fn rank_of(item: &Item, shelf_name: &str, terms: &[String]) -> Option<u32> {
+    let name = fold(item.display_name());
+    let target = fold(item.target());
+    let memo = item.memo().map(fold).unwrap_or_default();
+
+    terms
+        .iter()
+        .map(|term| {
+            if name.starts_with(term) {
+                Some(0)
+            } else if name.contains(term) {
+                Some(1)
+            } else if target.contains(term) || memo.contains(term) {
+                Some(2)
+            } else if shelf_name.contains(term) {
+                Some(3)
+            } else {
+                None
+            }
+        })
+        .sum()
 }
 
 #[cfg(test)]
@@ -148,13 +156,14 @@ mod tests {
     use crate::usecases::items::{add_item_with_memo, AddItemResult};
     use crate::usecases::shelves::{create_shelf, CreateShelfResult};
     use time::macros::datetime;
+    use time::OffsetDateTime;
 
     // --- クエリの解析 ---
 
     #[test]
-    fn parse_collects_free_text_tokens_with_single_spaces() {
-        let q = SearchQuery::parse("  報告  書類 ");
-        assert_eq!(q.free_text, "報告 書類");
+    fn parse_splits_free_text_into_terms() {
+        let q = SearchQuery::parse("  報告　書類 ");
+        assert_eq!(q.terms, ["報告", "書類"]);
         assert_eq!(q.shelf_filter, None);
     }
 
@@ -164,7 +173,7 @@ mod tests {
         assert_eq!(q.shelf_filter.as_deref(), Some("仕事"));
         assert_eq!(q.type_filter.as_deref(), Some("url"));
         assert_eq!(q.in_shelf_filter.as_deref(), Some("ツール"));
-        assert_eq!(q.free_text, "report");
+        assert_eq!(q.terms, ["report"]);
     }
 
     #[test]
@@ -173,6 +182,14 @@ mod tests {
         assert_eq!(q.shelf_filter.as_deref(), Some("仕事"));
         assert_eq!(q.type_filter.as_deref(), Some("File"));
         assert_eq!(q.in_shelf_filter.as_deref(), Some("ツール"));
+    }
+
+    #[test]
+    fn parse_reads_prefixes_typed_in_full_width() {
+        let q = SearchQuery::parse("ｔｙｐｅ：ｕｒｌ　ｂｏｘ：仕事");
+        assert_eq!(q.type_filter.as_deref(), Some("url"));
+        assert_eq!(q.shelf_filter.as_deref(), Some("仕事"));
+        assert!(q.terms.is_empty());
     }
 
     #[test]
@@ -187,25 +204,25 @@ mod tests {
         assert_eq!(q.shelf_filter, None);
         assert_eq!(q.type_filter, None);
         assert_eq!(q.in_shelf_filter, None);
-        assert_eq!(q.free_text, "");
+        assert!(q.terms.is_empty());
         assert!(q.is_empty());
     }
 
     #[test]
     fn parse_treats_unknown_prefixes_as_free_text() {
         let q = SearchQuery::parse("tag:重要");
-        assert_eq!(q.free_text, "tag:重要");
+        assert_eq!(q.terms, ["tag:重要"]);
     }
 
     #[test]
     fn parse_handles_tokens_shorter_than_a_prefix_and_multibyte_heads() {
         // 先頭が多バイト文字でも、文字の途中で切らずに扱えること
         let q = SearchQuery::parse("報 ツール 仕事");
-        assert_eq!(q.free_text, "報 ツール 仕事");
+        assert_eq!(q.terms, ["報", "ツール", "仕事"]);
         assert_eq!(q.shelf_filter, None);
 
         let q = SearchQuery::parse("a");
-        assert_eq!(q.free_text, "a");
+        assert_eq!(q.terms, ["a"]);
     }
 
     #[test]
@@ -425,5 +442,117 @@ mod tests {
             order,
             vec!["ドキュメント", "ビューア", "月次レポート", "設計資料"]
         );
+    }
+
+    // --- 複数の語 ---
+
+    #[test]
+    fn every_term_must_match_in_any_order_and_any_place() {
+        let f = fixture();
+        // 表示名とメモ
+        for text in ["レポート 経理", "経理 レポート", "経理　月次"] {
+            assert_eq!(
+                names(&search_items(&f.items, &f.shelves, text)),
+                vec!["月次レポート"],
+                "{text}"
+            );
+        }
+        // Shelf 名とパス
+        assert_eq!(
+            names(&search_items(&f.items, &f.shelves, "ツール report")),
+            vec!["ビューア"]
+        );
+        assert!(search_items(&f.items, &f.shelves, "レポート 見当たらない語").is_empty());
+    }
+
+    #[test]
+    fn full_and_half_width_are_treated_as_the_same() {
+        let f = fixture();
+        for text in ["ﾚﾎﾟｰﾄ", "ＤＯＣＳ type:url", "in:ﾂｰﾙ ﾄﾞｷｭﾒﾝﾄ", "box:ﾂｰ docs"]
+        {
+            assert_eq!(search_items(&f.items, &f.shelves, text).len(), 1, "{text}");
+        }
+    }
+
+    // --- 並び順 ---
+
+    /// 表示名、参照先、メモを指定した Item だけの置き場を作り、検索結果の表示名を返す
+    fn ranked(
+        entries: &[(&str, &str, Option<OffsetDateTime>)],
+        shelf_name: &str,
+        text: &str,
+    ) -> Vec<String> {
+        let shelves = InMemoryShelfRepository::new();
+        let shelf = match create_shelf(&shelves, shelf_name, None) {
+            CreateShelfResult::Success { shelf } => shelf.id(),
+            o => panic!("{o:?}"),
+        };
+        let items = entries
+            .iter()
+            .enumerate()
+            .map(|(n, (name, target, accessed))| {
+                Item::new(
+                    ItemId::new(),
+                    shelf,
+                    ItemType::File,
+                    *target,
+                    *name,
+                    datetime!(2026-01-05 12:00:00 UTC),
+                    None,
+                    n as i32,
+                    *accessed,
+                )
+                .unwrap()
+            })
+            .collect();
+        search_items(&InMemoryItemRepository::with(items), &shelves, text)
+            .iter()
+            .map(|r| r.item.display_name().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn better_matches_come_first() {
+        let order = ranked(
+            &[
+                ("棚だけ", r"C:\1", None),
+                ("パス", r"C:\plan.txt", None),
+                ("my plan", r"C:\2", None),
+                ("Plan B", r"C:\3", None),
+            ],
+            "plans",
+            "plan",
+        );
+        assert_eq!(order, ["Plan B", "my plan", "パス", "棚だけ"]);
+    }
+
+    #[test]
+    fn equally_good_matches_put_the_latest_used_first() {
+        let order = ranked(
+            &[
+                ("plan 未使用", r"C:\1", None),
+                ("plan 古い", r"C:\2", Some(datetime!(2026-02-01 0:00 UTC))),
+                ("plan 新しい", r"C:\3", Some(datetime!(2026-03-01 0:00 UTC))),
+                // 使ったばかりでも、一致の良さは越えない
+                ("my plan", r"C:\4", Some(datetime!(2026-04-01 0:00 UTC))),
+            ],
+            "棚",
+            "plan",
+        );
+        assert_eq!(
+            order,
+            ["plan 新しい", "plan 古い", "plan 未使用", "my plan"]
+        );
+    }
+
+    /// 1 つの語が弱くしか当たらなくても、ほかの語の良し悪しは順序に効く。
+    #[test]
+    fn every_term_counts_toward_the_order() {
+        let order = ranked(
+            &[("月次 報告", r"C:\1", None), ("報告 月末", r"C:\2", None)],
+            "仕事",
+            "仕事 報告",
+        );
+        assert_eq!(order, ["報告 月末", "月次 報告"]);
     }
 }

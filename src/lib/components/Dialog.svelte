@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
+  import { isComposing } from "../keys";
 
   type Props = {
     open: boolean;
@@ -43,6 +44,7 @@
   function onKeydown(event: KeyboardEvent) {
     // 別ウィンドウを開かず重ねて出すので、キーはここで受け止める
     event.stopPropagation();
+    if (isComposing(event)) return;
     if (event.key === "Escape") {
       event.preventDefault();
       oncancel();

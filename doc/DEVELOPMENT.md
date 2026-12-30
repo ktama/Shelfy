@@ -98,21 +98,23 @@ Tauri はウィンドウの既定のアイコンに先頭の 1 枚を使うた�
 
 ### 3.1 現状
 
-src-tauri で 183 個、移行ツールで 3 個、フロントエンドで 4 個、合わせて 190 個。
+src-tauri で 198 個、移行ツールで 3 個、フロントエンドで 6 個、合わせて 207 個。
 
 | 置き場所                       | 件数 | 対象                                     |
 | ------------------------------ | ---- | ---------------------------------------- |
 | `src/domain.rs`                | 11   | 不変条件、識別子、種別、参照の同一判定   |
 | `src/hotkey.rs`                | 10   | ホットキー文字列の解析と正規化           |
+| `src/text.rs`                  | 4    | 全角と半角の揃え方                       |
 | `src/usecases/items.rs`        | 22   | Item のユースケース                      |
 | `src/usecases/shelves.rs`      | 16   | Shelf のユースケース                     |
-| `src/usecases/search.rs`       | 22   | クエリの解析と一致規則                   |
+| `src/usecases/search.rs`       | 28   | クエリの解析と一致規則                   |
 | `src/usecases/launch.rs`       | 8    | 起動、親フォルダ、起動後の画面制御       |
 | `src/usecases/transfer.rs`     | 19   | Export と Import、日時の往復             |
 | `src/usecases/settings.rs`     | 11   | 設定の既定値と、解析できない値の扱い     |
+| `src/usecases/startup.rs`      | 4    | サインイン時の登録と、登録切れの直し     |
 | `src/adapters/store.rs`        | 17   | 読み書き、原子的置き換え、破損からの回復 |
 | `src/adapters/existence.rs`    | 5    | 存在確認のキャッシュと失効               |
-| `src/adapters/windows.rs`      | 7    | Win32 連携の薄い部分                     |
+| `src/adapters/windows.rs`      | 8    | Win32 連携の薄い部分                     |
 | `src/commands.rs`              | 10   | 画面へ渡す形の契約と識別子の読み取り     |
 | `src/mutations.rs`             | 11   | 取り込み時の種別判定と URL の検査        |
 | `src/tray.rs`                  | 2    | トレイ画像の大きさとテーマごとの選択     |
@@ -153,7 +155,8 @@ v1.0.0 の形の SQLite を組み立てて変換し、交換形式になるこ�
 | OpenParentFolder   | URL の非対応、対象の存在確認、失敗時の扱い                               |
 | GetRecentItems     | 未アクセスの除外、降順、件数の上限                                       |
 | GetMissingItems    | 存在しない参照の抽出、URL の扱い                                         |
-| 検索               | クエリの解析、4 つの照合対象、3 種の絞り込み、空クエリ、不正な値         |
+| 検索               | クエリの解析、4 つの照合対象、複数の語、字の幅、並び順、絞り込み、空     |
+| サインイン時の起動 | 登録と解除、移動後の直し、別の場所の登録を奪わないこと                   |
 | Export と Import   | 書式の往復、全置換とマージ、除外規則                                     |
 | 取り込み時の種別   | URL とフォルダとファイルの判別、既定の表示名、空にならないこと           |
 | URL の検査         | `http` と `https` の絶対 URL だけを通す                                  |
@@ -213,6 +216,9 @@ release ビルドの実行ファイルを、`SHELFY_DATA_DIR` を差し替えた
 - [ ] 親フォルダを開く操作で、対象が選択された状態のエクスプローラが開く。URL では選べない
 - [ ] 検索が入力に追従し、表示名、パス、メモ、Shelf 名に一致する
 - [ ] **検索ボックスで日本語を入力でき、変換候補が入力位置に出る**
+- [ ] 検索すると先頭が選ばれ、`Enter` で開く。打ってすぐ `Enter` を押しても、打った語の結果が開く
+- [ ] **日本語の変換を確定する `Enter` で項目が開かず、取り消す `Escape` でウィンドウが隠れない**
+- [ ] 隠してから呼び出すと、前回の検索語が選択されていて、打てば置き換わる
 - [ ] `box:`、`type:`、`in:` が仕様どおり効く
 - [ ] `type:` に不正な値を入れても検索が壊れない
 - [ ] 検索中に Shelf を選ぶと通常モードに戻り、その Shelf の内容が出る
@@ -235,6 +241,7 @@ release ビルドの実行ファイルを、`SHELFY_DATA_DIR` を差し替えた
 - [ ] 他のアプリが使っているホットキーを選ぶと断られ、元のホットキーが使える
 - [ ] ウィンドウサイズの変更が保存され、次の起動で復元される
 - [ ] 起動時に表示しない設定が効く
+- [ ] サインイン時の起動を有効にしてサインインし直すと、ウィンドウを出さずに常駐する
 - [ ] OS のライトとダークの切り替えに追従する
 - [ ] タスクバーだけを明るく（または暗く）しても、トレイのアイコンが見える色に切り替わる
 - [ ] 表示倍率 100%、150% で、トレイのアイコンがぼやけない
@@ -332,16 +339,15 @@ Get-Process -Id $ids | Measure-Object WorkingSet64 -Sum | Select-Object -ExpandP
 
 `cargo audit` が失敗するのは脆弱性を見つけたときだけである。
 unmaintained と unsound の警告は、報告はするが失敗させない。
-2026 年 9 月の時点で 7 件出ており、どれも Tauri の依存の先にある。
+2026 年 12 月の時点で 5 件出ており、どれも Tauri とそのプラグインの依存の先にある。
 
-| 警告                            | crate                             | どこから来るか                                                |
-| ------------------------------- | --------------------------------- | ------------------------------------------------------------- |
-| unmaintained 4 件               | `unic-char-property` など unic 系 | `urlpattern` → `tauri-utils`                                  |
-| unmaintained 1 件               | `proc-macro-error`                | `glib-macros` → `glib`（下と同じ経路）                        |
-| unmaintained 1 件、unsound 1 件 | `glib` 0.18.5                     | `gtk` → `libappindicator` → `tray-icon` → `tauri`（Linux 用） |
+| 警告              | crate                                        | どこから来るか                                          |
+| ----------------- | -------------------------------------------- | ------------------------------------------------------- |
+| unmaintained 3 件 | `zvariant`、`zvariant_derive`、`zbus_names`  | `zbus` → `tauri-plugin-single-instance`（Linux 用）     |
+| unsound 1 件      | `rustix`                                     | `async-io` → `zbus`（上と同じ経路）                     |
+| unsound 1 件      | `tokio`                                      | `tauri`。対象の `AsyncFd` は Unix だけの機能            |
 
-`glib` と `proc-macro-error` は Linux 向けの依存であり、Windows 版の実行ファイルには入らない。
-自分たちの側で直せるものは無いため、Tauri の更新を待つ。
+`zbus` の先にあるものは Linux 向けの依存であり、Windows 版の実行ファイルには入らない。
 
 リリースの手順にはサイズの検査を入れてある。
 実行ファイルが 10 MB を超えると失敗する。

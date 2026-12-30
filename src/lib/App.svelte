@@ -7,6 +7,7 @@
   import { ipc, onExistenceUpdated, onWindowShown } from "./ipc";
   import type { ItemView, SettingsView, ShelfView } from "./ipc";
   import { ICON } from "./icons";
+  import { isComposing } from "./keys";
   import appIcon from "../../src-tauri/icons/source-16.svg";
   import ShelfTree from "./components/ShelfTree.svelte";
   import type { ShelfNode } from "./components/ShelfTree.svelte";
@@ -40,7 +41,6 @@
     if (list.length === 0) return;
     void ipc.checkExistence(list.map((i) => i.id));
   }
-  let settings = $state<SettingsView | null>(null);
   /** 「見つからない項目」の確認を待っているか */
   let checking = $state(false);
 
@@ -98,6 +98,7 @@
     windowWidth: 800,
     windowHeight: 500,
     startMinimized: false,
+    launchAtSignIn: false,
     recentItemsCount: 20,
   });
   let menu = $state<{ x: number; y: number; entries: MenuEntry[] } | null>(null);
@@ -153,6 +154,8 @@
    * 遅れて届いた古い結果で、あとから開いた一覧を上書きしないために使う。
    */
   let latestView = 0;
+  /** いま一覧に出ている検索結果の検索語。検索していなければ空。 */
+  let shownQuery = $state("");
   function beginView(): () => boolean {
     window.clearTimeout(searchTimer);
     const view = ++latestView;
@@ -161,6 +164,7 @@
 
   async function loadCurrentShelf() {
     const isLatest = beginView();
+    shownQuery = "";
     if (!selectedShelfId) {
       items = [];
       return;
@@ -198,9 +202,15 @@
     }
     mode = "search";
     const isLatest = beginView();
-    const found = await ipc.search(query);
+    const found = await ipc.search(text);
     if (!isLatest()) return;
     items = found;
+    // 検索語が変わったら先頭を選び、そのまま Enter で開けるようにする（第 5.5 節）。
+    // 同じ検索語での作り直し（名前を変えたあとなど）では、選択を動かさない。
+    if (text !== shownQuery || !found.some((i) => i.id === selectedItemId)) {
+      selectedItemId = found[0]?.id ?? null;
+    }
+    shownQuery = text;
     checkExistenceOf(items);
   }
 
@@ -214,6 +224,7 @@
     mode = "recent";
     query = "";
     const isLatest = beginView();
+    shownQuery = "";
     const found = await ipc.recentItems();
     if (!isLatest()) return;
     items = found;
@@ -227,6 +238,7 @@
     mode = "missing";
     query = "";
     const isLatest = beginView();
+    shownQuery = "";
     checking = true;
     try {
       const found = await ipc.missingItems();
@@ -493,19 +505,16 @@
     return path.split(/[\\/]/).pop() ?? path;
   }
 
-  function openSettings() {
-    if (!settings) return;
-    settingsDraft = { ...settings };
+  async function openSettings() {
+    // ウィンドウの大きさやサインイン時の登録は画面の外でも変わるので、開くたびに読み直す
+    settingsDraft = (await ipc.startupInfo()).settings;
     settingsBox = { open: true };
   }
 
   async function saveSettings() {
     const result = await ipc.saveSettings(settingsDraft);
     status = result.message ?? "設定を保存しました";
-    if (result.ok) {
-      settings = { ...settingsDraft };
-      settingsBox = { open: false };
-    }
+    if (result.ok) settingsBox = { open: false };
   }
 
   // ------------------------------------------------------------ メニュー
@@ -639,6 +648,8 @@
   async function onKeydown(event: KeyboardEvent) {
     // 重ねて出している間は、下のキー操作を効かせない
     if (dialogOpen) return;
+    // 変換中のキーは入力の一部であり、操作ではない（第 9.1 節）
+    if (isComposing(event)) return;
 
     if (event.ctrlKey && event.key.toLowerCase() === "n") {
       event.preventDefault();
@@ -666,9 +677,15 @@
       moveSelection(-1);
       return;
     }
-    if (event.key === "Enter" && selectedItem) {
+    if (event.key === "Enter" && (selectedItem || query.trim() !== shownQuery)) {
       event.preventDefault();
-      await launch(selectedItem);
+      if (query.trim() !== shownQuery) {
+        // 打った直後で、結果がまだ追いついていない。古い結果を開かないよう、先に検索を終える。
+        await runSearch();
+        // 待つあいだに続きを打っていたら、開かずに入力を優先する
+        if (query.trim() !== shownQuery) return;
+      }
+      if (selectedItem) await launch(selectedItem);
       return;
     }
     if (event.key === "F2" && selectedItem) {
@@ -698,7 +715,6 @@
 
     const info = await ipc.startupInfo();
     readOnly = info.readOnly;
-    settings = info.settings;
     // Mica が効いた環境でだけ背景を透かす。効いていない環境で透かすと下が透けて読めない。
     document.documentElement.classList.toggle("mica", info.mica);
 
@@ -734,7 +750,11 @@
           : `${result.added.length} 件を追加、${result.skipped.length} 件は追加しませんでした（${result.skipped[0]}）`;
     });
 
-    await onWindowShown(() => searchBox?.focus());
+    await onWindowShown(() => {
+      searchBox?.focus();
+      // 残っている検索語を選んでおき、そのまま打てば次の検索になるようにする（第 6.2 節）
+      searchBox?.select();
+    });
 
     searchBox?.focus();
   });
@@ -763,8 +783,7 @@
     <span class="winbtns">
       <button
         bind:this={moreButton}
-        class="winbtn"
-        class:open={menuFromMore}
+        class={["winbtn", { open: menuFromMore }]}
         title="メニュー"
         aria-haspopup="menu"
         aria-expanded={menuFromMore}
@@ -797,16 +816,14 @@
       </div>
       <div class="views">
         <button
-          class="navrow"
-          class:selected={mode === "recent"}
+          class={["navrow", { selected: mode === "recent" }]}
           aria-current={mode === "recent" ? "true" : undefined}
           onclick={showRecent}
         >
           <span class="icon">{ICON.recent}</span><span class="label">最近使ったもの</span>
         </button>
         <button
-          class="navrow"
-          class:selected={mode === "missing"}
+          class={["navrow", { selected: mode === "missing" }]}
           aria-current={mode === "missing" ? "true" : undefined}
           onclick={showMissing}
         >
@@ -833,17 +850,20 @@
       {/if}
 
       {#if items.length > 0}
-        <ItemList
-          {items}
-          selectedId={selectedItemId}
-          showShelfName={mode !== "normal"}
-          {missing}
-          reorderable={mode === "normal"}
-          onselect={(item) => (selectedItemId = item.id)}
-          onlaunch={launch}
-          oncontext={itemMenu}
-          onreorder={reorderByDrag}
-        />
+        <!-- 検索語が変わったら作り直し、前の結果で送った位置を持ち越さない -->
+        {#key shownQuery}
+          <ItemList
+            {items}
+            selectedId={selectedItemId}
+            showShelfName={mode !== "normal"}
+            {missing}
+            reorderable={mode === "normal"}
+            onselect={(item) => (selectedItemId = item.id)}
+            onlaunch={launch}
+            oncontext={itemMenu}
+            onreorder={reorderByDrag}
+          />
+        {/key}
       {:else if !loaded}
         <div class="placeholder"></div>
       {:else if mode === "normal" && !selectedShelf}
@@ -866,7 +886,7 @@
       {:else if mode === "search"}
         <EmptyState
           title={`「${query.trim()}」に一致する項目はありません`}
-          body="名前、パス、メモ、棚の名前を探しました。先頭に次の書き方を付けると、範囲を変えられます。"
+          body="名前、パス、メモ、棚の名前から、すべての語が見つかるものを探しました。先頭に次の書き方を付けると、範囲を変えられます。"
         >
           <dl class="prefixes">
             <dt>box:</dt>
@@ -1036,6 +1056,10 @@
   <label class="check">
     <input type="checkbox" bind:checked={settingsDraft.startMinimized} />
     <span>起動したときはウィンドウを出さない</span>
+  </label>
+  <label class="check">
+    <input type="checkbox" bind:checked={settingsDraft.launchAtSignIn} />
+    <span>Windows にサインインしたら起動する（ウィンドウは出さない）</span>
   </label>
 </Dialog>
 

@@ -22,8 +22,6 @@ pub trait ItemRepository {
     fn get(&self, id: ItemId) -> Option<Item>;
     /// 表示順（`sort_order`、次に表示名）で返す
     fn by_shelf(&self, shelf: ShelfId) -> Vec<Item>;
-    /// 表示名、参照先、メモのいずれかに部分一致するものを返す（大文字小文字を区別しない）
-    fn search(&self, text: &str) -> Vec<Item>;
     /// 最終アクセス日時を持つものだけを降順で、先頭から `count` 件返す
     fn recent(&self, count: usize) -> Vec<Item>;
     fn all(&self) -> Vec<Item>;
@@ -62,6 +60,14 @@ pub trait HotkeyRegistrar {
     /// 登録できなければ、ログに残すための理由を返す
     fn register(&self, spec: &HotkeySpec) -> Result<(), String>;
     fn unregister(&self, spec: &HotkeySpec);
+}
+
+/// Windows へのサインイン時に起動する登録
+pub trait StartupRegistrar {
+    /// 登録されている実行ファイル。登録が無ければ `None`。
+    fn registered(&self) -> Option<String>;
+    fn register(&self, exe: &str) -> Result<(), String>;
+    fn unregister(&self) -> Result<(), String>;
 }
 
 pub trait Clock {

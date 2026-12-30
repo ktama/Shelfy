@@ -70,7 +70,9 @@
 
   const first = $derived(Math.max(0, indexAt(scrollTop) - OVERSCAN));
   const last = $derived(Math.min(items.length, indexAt(scrollTop + viewport) + 1 + OVERSCAN));
-  const visible = $derived(items.slice(first, last));
+  const visible = $derived(
+    items.slice(first, last).map((item, offset) => ({ item, index: first + offset })),
+  );
 
   // 選択が動いたら、その行が見えるところまで送る。
   // 見えている範囲しか描かないので、送らないと選んだ行が画面に出ない。
@@ -151,14 +153,17 @@
   onpointercancel={onPointerUp}
 >
   <div class="canvas" style="height: {totalHeight}px">
-    {#each visible as item, offset (item.id)}
-      {@const index = first + offset}
+    {#each visible as { item, index } (item.id)}
       <div
-        class="row"
-        class:selected={item.id === selectedId}
-        class:dragging={armed && dragFrom === index}
-        class:over={armed && dragOver === index && dragFrom !== index}
-        class:tall={!!item.memo}
+        class={[
+          "row",
+          {
+            selected: item.id === selectedId,
+            dragging: armed && dragFrom === index,
+            over: armed && dragOver === index && dragFrom !== index,
+            tall: !!item.memo,
+          },
+        ]}
         data-index={index}
         style="top: {offsets[index]}px"
         role="option"

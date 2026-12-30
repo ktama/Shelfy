@@ -108,22 +108,6 @@ impl ItemRepository for InMemoryItemRepository {
         found
     }
 
-    fn search(&self, text: &str) -> Vec<Item> {
-        let needle = text.to_lowercase();
-        self.items
-            .borrow()
-            .iter()
-            .filter(|i| {
-                i.display_name().to_lowercase().contains(&needle)
-                    || i.target().to_lowercase().contains(&needle)
-                    || i.memo()
-                        .map(|m| m.to_lowercase().contains(&needle))
-                        .unwrap_or(false)
-            })
-            .cloned()
-            .collect()
-    }
-
     fn recent(&self, count: usize) -> Vec<Item> {
         let mut found: Vec<Item> = self
             .items
@@ -356,6 +340,34 @@ impl HotkeyRegistrar for FakeHotkeyRegistrar {
 
     fn unregister(&self, spec: &HotkeySpec) {
         self.registered.borrow_mut().retain(|s| s != spec);
+    }
+}
+
+pub struct FakeStartupRegistrar {
+    exe: RefCell<Option<String>>,
+}
+
+impl FakeStartupRegistrar {
+    pub fn new(exe: Option<&str>) -> Self {
+        Self {
+            exe: RefCell::new(exe.map(|e| e.to_string())),
+        }
+    }
+}
+
+impl StartupRegistrar for FakeStartupRegistrar {
+    fn registered(&self) -> Option<String> {
+        self.exe.borrow().clone()
+    }
+
+    fn register(&self, exe: &str) -> Result<(), String> {
+        *self.exe.borrow_mut() = Some(exe.to_string());
+        Ok(())
+    }
+
+    fn unregister(&self) -> Result<(), String> {
+        *self.exe.borrow_mut() = None;
+        Ok(())
     }
 }
 

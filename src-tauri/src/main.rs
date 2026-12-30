@@ -16,9 +16,10 @@ use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 use tauri_plugin_global_shortcut::{Shortcut, ShortcutState};
 
 use shelfy::adapters::store::{StorePaths, DEFAULT_SAVE_DELAY};
-use shelfy::adapters::windows::webview2_version;
+use shelfy::adapters::windows::{webview2_version, FileExistenceChecker, BACKGROUND_ARG};
 use shelfy::ports::AppLogger;
 use shelfy::usecases::settings::{read_settings, Settings};
+use shelfy::usecases::startup::repair_launch_at_sign_in;
 
 use crate::state::{AppState, WindowEffects};
 
@@ -54,7 +55,9 @@ fn main() {
     let app_state = AppState::open(paths);
     let hotkey_spec = app_state.hotkey_spec();
     let settings = read_settings(app_state.store.as_ref());
-    let start_minimized = settings.start_minimized;
+    // サインイン時に起動されたときは、頼まれていないウィンドウを出さない
+    let start_minimized =
+        settings.start_minimized || std::env::args().any(|arg| arg == BACKGROUND_ARG);
     let (window_width, window_height) = (settings.window_width, settings.window_height);
 
     let shortcut = Shortcut::from_str(&hotkey_spec.to_string_normalized())
@@ -144,6 +147,16 @@ fn main() {
             });
 
             let state = app.state::<AppState>();
+            // 実行ファイルを移動していたら、サインイン時の登録を追いつかせる
+            match settings::current_exe().and_then(|exe| {
+                repair_launch_at_sign_in(&state.startup, &FileExistenceChecker, &exe)
+            }) {
+                Ok(false) => {}
+                Ok(true) => state.logger.info("サインイン時の起動を登録し直しました"),
+                Err(e) => state
+                    .logger
+                    .warn(&format!("サインイン時の起動を確かめられませんでした: {e}")),
+            }
             state.logger.info(&format!(
                 "起動しました（{} ms、Mica: {}）",
                 started.elapsed().as_millis(),

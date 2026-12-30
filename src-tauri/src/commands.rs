@@ -7,7 +7,7 @@ use serde::Serialize;
 use tauri::{Manager, State};
 
 use shelfy::domain::{ItemId, ShelfId};
-use shelfy::ports::{ItemRepository, ShelfRepository};
+use shelfy::ports::{ItemRepository, ShelfRepository, StartupRegistrar};
 use shelfy::usecases::items::{get_missing_items, get_recent_items, ItemWithShelf};
 use shelfy::usecases::launch::{
     launch_item, open_parent_folder, LaunchItemResult, OpenParentFolderResult,
@@ -52,6 +52,8 @@ pub struct SettingsView {
     pub window_width: f64,
     pub window_height: f64,
     pub start_minimized: bool,
+    /// Windows の登録の有無。保存した値ではない（SPECIFICATION.md 第 8 節）。
+    pub launch_at_sign_in: bool,
     pub recent_items_count: usize,
 }
 
@@ -219,6 +221,7 @@ fn read_settings(state: &State<'_, AppState>) -> SettingsView {
         window_width: settings.window_width,
         window_height: settings.window_height,
         start_minimized: settings.start_minimized,
+        launch_at_sign_in: state.startup.registered().is_some(),
         recent_items_count: settings.recent_items_count,
     }
 }
@@ -436,6 +439,7 @@ mod tests {
             window_width: s.window_width,
             window_height: s.window_height,
             start_minimized: s.start_minimized,
+            launch_at_sign_in: false,
             recent_items_count: s.recent_items_count,
         };
         let json = serde_json::to_value(&view).unwrap();
@@ -444,6 +448,7 @@ mod tests {
             keys(&json),
             vec![
                 "globalHotkey",
+                "launchAtSignIn",
                 "recentItemsCount",
                 "startMinimized",
                 "windowHeight",
