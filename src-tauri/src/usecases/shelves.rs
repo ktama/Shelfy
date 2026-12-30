@@ -142,6 +142,21 @@ fn is_descendant_of(shelves: &dyn ShelfRepository, candidate: ShelfId, ancestor:
     false
 }
 
+/// 親をたどると自分に戻る棚を、ルート直下へ移す。移したら `true` を返す。
+///
+/// 輪になった棚はツリーに出ず、利用者が直せない。
+/// 外から来たデータ（取り込みと保存ファイル）を受け入れるときに使う。
+pub(crate) fn detach_if_looped(shelves: &dyn ShelfRepository, shelf: &mut Shelf) -> bool {
+    let Some(parent) = shelf.parent_id() else {
+        return false;
+    };
+    if parent != shelf.id() && !is_descendant_of(shelves, parent, shelf.id()) {
+        return false;
+    }
+    shelf.move_to(None);
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum DeleteShelfResult {

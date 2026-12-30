@@ -1,11 +1,12 @@
-//! 設定の読み出し（doc/SPECIFICATION.md 第 8 節）。
+//! 設定の読み出しと、ホットキーの差し替え（doc/SPECIFICATION.md 第 8 節）。
 //!
 //! 設定は文字列のキーと値で持つ。
 //! 解釈は読み手側の責任であり、解析できない値は既定値で置き換えてエラーにしない。
 //! 「解析できなければ既定値」という規則をここ 1 か所に置き、
 //! 画面へ渡す側と起動時に読む側で振る舞いが食い違わないようにする。
 
-use crate::ports::{settings_keys, SettingsRepository};
+use crate::hotkey::HotkeySpec;
+use crate::ports::{settings_keys, HotkeyRegistrar, SettingsRepository};
 
 /// 解釈済みの設定一式
 #[derive(Debug, Clone, PartialEq)]
@@ -53,6 +54,25 @@ pub fn read_settings(repo: &impl SettingsRepository) -> Settings {
     }
 }
 
+/// ホットキーを差し替える。登録できなければ、今のホットキーを生かしたまま理由を返す。
+///
+/// 新しい方を先に登録し、成功してから古い方を外す。
+/// 逆の順だと、失敗したときにどのホットキーも効かなくなる。
+pub fn change_hotkey(
+    registrar: &dyn HotkeyRegistrar,
+    current: &HotkeySpec,
+    wanted: &HotkeySpec,
+) -> Result<(), String> {
+    if registrar.is_registered(wanted) {
+        return Ok(());
+    }
+    registrar.register(wanted)?;
+    if current != wanted && registrar.is_registered(current) {
+        registrar.unregister(current);
+    }
+    Ok(())
+}
+
 /// ウィンドウの大きさとして意味のある値だけを受ける。
 /// 0 や負の値、無限大を通すと、復元時に開けないウィンドウができる。
 fn parse_size(value: &str) -> Option<f64> {
@@ -65,8 +85,9 @@ fn parse_size(value: &str) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hotkey::parse;
     use crate::ports::SettingsRepository;
-    use crate::testing::InMemorySettingsRepository;
+    use crate::testing::{FakeHotkeyRegistrar, InMemorySettingsRepository};
 
     fn store_with(pairs: &[(&str, &str)]) -> InMemorySettingsRepository {
         let repo = InMemorySettingsRepository::new();
@@ -157,5 +178,53 @@ mod tests {
         let settings = read_settings(&store_with(&[(settings_keys::RECENT_ITEMS_COUNT, "0")]));
 
         assert_eq!(settings.recent_items_count, 0, "0 は解析できる値である");
+    }
+
+    // --- ホットキーの差し替え ---
+
+    fn key(text: &str) -> HotkeySpec {
+        parse(text).unwrap()
+    }
+
+    #[test]
+    fn changing_the_hotkey_leaves_only_the_new_one() {
+        let (old, new) = (key("Ctrl+Shift+Space"), key("Alt+Space"));
+        let registrar = FakeHotkeyRegistrar::new(vec![old.clone()], vec![]);
+
+        assert_eq!(change_hotkey(&registrar, &old, &new), Ok(()));
+
+        assert_eq!(registrar.registered(), vec![new]);
+    }
+
+    /// 第 6.2 節：他のアプリが使っている組み合わせを選んでも、呼び出せなくしない。
+    #[test]
+    fn a_hotkey_that_is_taken_leaves_the_current_one_working() {
+        let (old, taken) = (key("Ctrl+Shift+Space"), key("Alt+Space"));
+        let registrar = FakeHotkeyRegistrar::new(vec![old.clone()], vec![taken.clone()]);
+
+        assert!(change_hotkey(&registrar, &old, &taken).is_err());
+
+        assert_eq!(registrar.registered(), vec![old]);
+    }
+
+    #[test]
+    fn saving_the_same_hotkey_keeps_it_registered() {
+        let current = key("Ctrl+Shift+Space");
+        let registrar = FakeHotkeyRegistrar::new(vec![current.clone()], vec![]);
+
+        assert_eq!(change_hotkey(&registrar, &current, &current), Ok(()));
+
+        assert_eq!(registrar.registered(), vec![current]);
+    }
+
+    /// 起動時に登録できなかったホットキーは、保存し直すと登録を試みる。
+    #[test]
+    fn saving_the_same_hotkey_retries_a_failed_registration() {
+        let current = key("Ctrl+Shift+Space");
+        let registrar = FakeHotkeyRegistrar::new(vec![], vec![]);
+
+        assert_eq!(change_hotkey(&registrar, &current, &current), Ok(()));
+
+        assert_eq!(registrar.registered(), vec![current]);
     }
 }

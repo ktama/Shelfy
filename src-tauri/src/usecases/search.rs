@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use crate::domain::{Item, ItemId, ItemType, ShelfId};
 use crate::ports::{ItemRepository, ShelfRepository};
-use crate::usecases::items::{with_shelf_names, ItemWithShelf};
+use crate::usecases::items::{group_by_shelf, with_shelf_names, ItemWithShelf};
 
 /// 検索文字列を解析した結果
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -133,7 +133,7 @@ pub fn search_items(
         found.retain(|i| matching.contains(&i.shelf_id()));
     }
 
-    with_shelf_names(shelves, found)
+    group_by_shelf(with_shelf_names(shelves, found))
 }
 
 /// 大文字小文字を区別しない部分一致。パターン文字は普通の文字として扱う。
@@ -407,5 +407,23 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].shelf_name, "ツール");
         assert_eq!(found[0].item.shelf_id(), f.tools);
+    }
+
+    /// 第 7.3 節：棚ごとにまとめ、棚の中は並び順にする。
+    /// ストアの走査順は決まらないので、入れた順に頼らないことを確かめる。
+    #[test]
+    fn results_are_grouped_by_shelf_and_keep_the_order_within_it() {
+        let f = fixture();
+        let mut mixed = f.items.all();
+        mixed.sort_by_key(|i| std::cmp::Reverse(i.sort_order()));
+        let items = InMemoryItemRepository::with(mixed);
+
+        let found = search_items(&items, &f.shelves, "type:unknown");
+
+        let order: Vec<&str> = found.iter().map(|r| r.item.display_name()).collect();
+        assert_eq!(
+            order,
+            vec!["ドキュメント", "ビューア", "月次レポート", "設計資料"]
+        );
     }
 }

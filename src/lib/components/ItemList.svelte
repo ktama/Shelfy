@@ -1,6 +1,8 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import type { ItemView } from "../ipc";
   import { ICON, iconFor } from "../icons";
+  import { scrollToReveal } from "../scroll";
 
   type Props = {
     items: ItemView[];
@@ -37,6 +39,7 @@
   /** 上下に余分に描いておく行数。速く弾いたときの空白を防ぐ。 */
   const OVERSCAN = 6;
 
+  let list: HTMLDivElement | null = $state(null);
   let scrollTop = $state(0);
   let viewport = $state(400);
 
@@ -68,6 +71,23 @@
   const first = $derived(Math.max(0, indexAt(scrollTop) - OVERSCAN));
   const last = $derived(Math.min(items.length, indexAt(scrollTop + viewport) + 1 + OVERSCAN));
   const visible = $derived(items.slice(first, last));
+
+  // 選択が動いたら、その行が見えるところまで送る。
+  // 見えている範囲しか描かないので、送らないと選んだ行が画面に出ない。
+  // 追うのは選択の変化だけにする。スクロールまで追うと、手で送った位置が戻されてしまう。
+  $effect(() => {
+    const id = selectedId;
+    untrack(() => {
+      const index = items.findIndex((item) => item.id === id);
+      if (!list || index < 0) return;
+      list.scrollTop = scrollToReveal(
+        offsets[index],
+        offsets[index + 1],
+        list.scrollTop,
+        list.clientHeight,
+      );
+    });
+  });
 
   // Tauri のドラッグアンドドロップを有効にしていると、画面の中では
   // HTML5 の drag イベントが動かない。並び替えはポインタで自前に行う。
@@ -119,6 +139,7 @@
 </script>
 
 <div
+  bind:this={list}
   class="list"
   role="listbox"
   tabindex="-1"

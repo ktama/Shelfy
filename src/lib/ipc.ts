@@ -104,7 +104,5 @@ export type ExistenceEntry = { id: string; exists: boolean };
 
 /// ホットキーやトレイからの表示をフロントへ伝える通知
 export const onWindowShown = (handler: () => void) => listen("window-shown", handler);
-export const onHotkeyUnavailable = (handler: (message: string) => void) =>
-  listen<string>("hotkey-unavailable", (event) => handler(event.payload));
 export const onExistenceUpdated = (handler: (entries: ExistenceEntry[]) => void) =>
   listen<ExistenceEntry[]>("existence-updated", (event) => handler(event.payload));

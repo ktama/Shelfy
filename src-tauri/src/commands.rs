@@ -152,12 +152,19 @@ pub fn recent_items(state: State<'_, AppState>) -> Vec<ItemView> {
         .collect()
 }
 
+/// 参照先が見つからない Item。
+/// 全件のファイル I/O を伴うので、画面のスレッドでは行わない（SPECIFICATION.md 第 7.5 節）。
 #[tauri::command]
-pub fn missing_items(state: State<'_, AppState>) -> Vec<ItemView> {
-    get_missing_items(state.store.as_ref(), state.store.as_ref(), &state.existence)
-        .into_iter()
-        .map(to_item_view)
-        .collect()
+pub async fn missing_items(app: tauri::AppHandle) -> Result<Vec<ItemView>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        get_missing_items(state.store.as_ref(), state.store.as_ref(), &state.existence)
+            .into_iter()
+            .map(to_item_view)
+            .collect()
+    })
+    .await
+    .map_err(|e| format!("参照先を確認できませんでした: {e}"))
 }
 
 #[tauri::command]
@@ -189,9 +196,15 @@ pub fn startup_info(state: State<'_, AppState>, effects: State<'_, WindowEffects
         ),
     };
 
+    // 両方あれば、どちらも伝える
+    let notices: Vec<String> = [notice, state.hotkey_warning()]
+        .into_iter()
+        .flatten()
+        .collect();
+
     StartupInfo {
         storage: storage.to_string(),
-        notice,
+        notice: (!notices.is_empty()).then(|| notices.join(" ")),
         read_only: state.store.is_read_only(),
         mica: effects.mica,
         settings: read_settings(&state),
@@ -458,5 +471,44 @@ mod tests {
 
         let message = parse_item("").unwrap_err();
         assert!(message.contains("item id"), "{message}");
+    }
+
+    // ---- 起動時の知らせ ----
+
+    fn startup_notice(
+        prepare: impl FnOnce(&std::path::Path),
+        warning: Option<&str>,
+    ) -> StartupInfo {
+        let dir = tempfile::TempDir::new().unwrap();
+        prepare(dir.path());
+        let state = AppState::open(shelfy::adapters::store::StorePaths::in_dir(dir.path()));
+        state.set_hotkey_warning(warning.map(|w| w.to_string()));
+        let app = tauri::test::mock_app();
+        app.manage(state);
+        app.manage(WindowEffects { mica: false });
+        startup_info(app.state(), app.state())
+    }
+
+    /// 登録の失敗は画面ができる前に起きる。画面が最初に読む情報に載せないと届かない。
+    #[test]
+    fn a_hotkey_failure_at_startup_reaches_the_screen() {
+        assert_eq!(startup_notice(|_| {}, None).notice, None);
+        assert_eq!(
+            startup_notice(|_| {}, Some("登録できません"))
+                .notice
+                .as_deref(),
+            Some("登録できません")
+        );
+    }
+
+    #[test]
+    fn a_hotkey_failure_does_not_hide_a_storage_problem() {
+        let info = startup_notice(
+            |dir| std::fs::write(dir.join("shelfy.json"), "broken").unwrap(),
+            Some("登録できません"),
+        );
+        let notice = info.notice.unwrap();
+        assert!(notice.contains("退避"), "{notice}");
+        assert!(notice.contains("登録できません"), "{notice}");
     }
 }

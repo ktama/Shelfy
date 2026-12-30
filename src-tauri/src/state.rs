@@ -1,6 +1,6 @@
 //! アプリ全体の状態。Tauri の管理状態として 1 つだけ持つ。
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use shelfy::adapters::existence::{CachedExistenceChecker, DEFAULT_TTL};
 use shelfy::adapters::store::{JsonStore, LoadOutcome, StorePaths};
@@ -25,6 +25,9 @@ pub struct AppState {
     pub logger: FileLogger,
     /// 読み込みで何が起きたか。起動直後に画面へ伝える。
     pub load_outcome: LoadOutcome,
+    /// 起動時にホットキーを登録できなかったときの文言。
+    /// 登録は画面ができる前に済むので、イベントでは届かない。画面が読みに来るまで持っておく。
+    hotkey_warning: Mutex<Option<String>>,
 }
 
 impl AppState {
@@ -60,6 +63,7 @@ impl AppState {
             clock: SystemClock,
             logger,
             load_outcome,
+            hotkey_warning: Mutex::new(None),
         }
     }
 
@@ -72,6 +76,14 @@ impl AppState {
     /// 保存されているホットキー。無ければ既定値。
     pub fn hotkey_spec(&self) -> HotkeySpec {
         Self::hotkey_from(&self.store)
+    }
+
+    pub fn set_hotkey_warning(&self, message: Option<String>) {
+        *self.hotkey_warning.lock().unwrap() = message;
+    }
+
+    pub fn hotkey_warning(&self) -> Option<String> {
+        self.hotkey_warning.lock().unwrap().clone()
     }
 
     /// 未保存の変更を書き出す。失敗はログに残すだけで、操作は止めない。

@@ -6,10 +6,11 @@ use serde::Deserialize;
 use tauri::{LogicalSize, Manager, State};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 
-use shelfy::hotkey;
-use shelfy::ports::{settings_keys, AppLogger, SettingsRepository};
+use shelfy::hotkey::{self, HotkeySpec};
+use shelfy::ports::{settings_keys, AppLogger, HotkeyRegistrar, SettingsRepository};
+use shelfy::usecases::settings::change_hotkey;
 
-use crate::mutations::SimpleResult;
+use crate::mutations::{read_only_message, SimpleResult};
 use crate::state::AppState;
 
 #[derive(Debug, Deserialize)]
@@ -22,12 +23,43 @@ pub struct SettingsInput {
     pub recent_items_count: usize,
 }
 
+/// Tauri のグローバルショートカット機構への登録
+pub struct AppHotkeys<'a>(pub &'a tauri::AppHandle);
+
+fn to_shortcut(spec: &HotkeySpec) -> Result<Shortcut, String> {
+    Shortcut::from_str(&spec.to_string_normalized()).map_err(|e| e.to_string())
+}
+
+impl HotkeyRegistrar for AppHotkeys<'_> {
+    fn is_registered(&self, spec: &HotkeySpec) -> bool {
+        to_shortcut(spec).is_ok_and(|s| self.0.global_shortcut().is_registered(s))
+    }
+
+    fn register(&self, spec: &HotkeySpec) -> Result<(), String> {
+        let shortcut = to_shortcut(spec)?;
+        self.0
+            .global_shortcut()
+            .register(shortcut)
+            .map_err(|e| e.to_string())
+    }
+
+    fn unregister(&self, spec: &HotkeySpec) {
+        if let Ok(shortcut) = to_shortcut(spec) {
+            let _ = self.0.global_shortcut().unregister(shortcut);
+        }
+    }
+}
+
 #[tauri::command]
 pub fn save_settings(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     settings: SettingsInput,
 ) -> SimpleResult {
+    if let Some(message) = read_only_message(&state) {
+        return SimpleResult::failed(message);
+    }
+
     // ホットキーは、解析できたときだけ差し替える
     let Some(spec) = hotkey::parse(&settings.global_hotkey) else {
         return SimpleResult {
@@ -43,39 +75,29 @@ pub fn save_settings(
     }
 
     let normalized = spec.to_string_normalized();
-    let previous = SettingsRepository::get(state.store.as_ref(), settings_keys::GLOBAL_HOTKEY);
-    let mut note: Option<String> = None;
+    if Shortcut::from_str(&normalized).is_err() {
+        return SimpleResult::failed("このキーの組み合わせは登録できません。");
+    }
 
-    if previous.as_deref() != Some(normalized.as_str()) {
-        match Shortcut::from_str(&normalized) {
-            Ok(shortcut) => {
-                // 登録は 1 つだけなので、まとめて外してから入れ直す
-                let _ = app.global_shortcut().unregister_all();
-                match app.global_shortcut().register(shortcut) {
-                    Ok(()) => state.hotkey_hold.set(spec),
-                    Err(e) => {
-                        state
-                            .logger
-                            .warn(&format!("ホットキーを登録できませんでした: {e}"));
-                        note = Some(
-                            "ホットキーを登録できませんでした。他のアプリが使っている可能性があります。"
-                                .into(),
-                        );
-                        // 元の設定へ戻しておく
-                        if let Some(old) =
-                            previous.as_deref().and_then(|t| Shortcut::from_str(t).ok())
-                        {
-                            let _ = app.global_shortcut().register(old);
-                        }
-                    }
-                }
+    let current = state.hotkey_spec();
+    let mut note: Option<String> = None;
+    match change_hotkey(&AppHotkeys(&app), &current, &spec) {
+        Ok(()) => {
+            state.hotkey_hold.set(spec.clone());
+            state.set_hotkey_warning(None);
+        }
+        Err(e) => {
+            state
+                .logger
+                .warn(&format!("ホットキーを登録できませんでした: {e}"));
+            // 登録できない組み合わせを保存すると、次の起動から呼び出せなくなる
+            if spec != current {
+                return SimpleResult::failed(
+                    "ホットキーを登録できませんでした。他のアプリが使っている可能性があります。設定は変えていません。",
+                );
             }
-            Err(_) => {
-                return SimpleResult {
-                    ok: false,
-                    message: Some("このキーの組み合わせは登録できません。".into()),
-                }
-            }
+            // ホットキーを変えていないなら、ほかの設定の保存までは止めない
+            note = Some("設定を保存しました。ホットキーは、いまも登録できていません。".into());
         }
     }
 

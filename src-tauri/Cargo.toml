@@ -1,6 +1,6 @@
 [package]
 name = "shelfy"
-version = "2.0.0"
+version = "2.0.1"
 edition = "2021"
 # rust-toolchain.toml で固定している版数に合わせる
 rust-version = "1.96.0"
@@ -37,6 +37,8 @@ windows-sys = { version = "0.61", features = [
 
 [dev-dependencies]
 tempfile = "3"
+# コマンドを、画面を作らずに呼ぶため
+tauri = { version = "2", features = ["test"] }
 # 結合テストからも試験用の実装を使う
 shelfy = { path = ".", features = ["testing"] }
 

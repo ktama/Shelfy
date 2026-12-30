@@ -7,6 +7,7 @@ use time::OffsetDateTime;
 
 use crate::domain::{Item, ItemId, ItemType, Shelf, ShelfId};
 use crate::ports::{Clock, ItemRepository, ShelfRepository};
+use crate::usecases::shelves::detach_if_looped;
 
 /// 交換形式の書式バージョン
 pub const EXCHANGE_VERSION: &str = "1.0";
@@ -237,13 +238,15 @@ fn order_parents_first(shelves: &[ShelfData]) -> Vec<&ShelfData> {
 }
 
 fn import_shelf(shelves: &dyn ShelfRepository, data: &ShelfData) -> bool {
-    let Some(shelf) = shelf_from_data(data) else {
+    let Some(mut shelf) = shelf_from_data(data) else {
         return false;
     };
     // 既にある識別子は取り込まない
     if shelves.get(shelf.id()).is_some() {
         return false;
     }
+    // 加えると親子が輪になる棚は、ルート直下に置く
+    detach_if_looped(shelves, &mut shelf);
     shelves.add(shelf);
     true
 }
@@ -670,5 +673,74 @@ mod tests {
         assert_eq!(item.memo(), Some("月次"));
         assert_eq!(item.sort_order(), 3);
         assert_eq!(item.created_at(), datetime!(2026-01-05 12:00:00 UTC));
+    }
+
+    // --- 親子の輪 ---
+
+    fn shelf_data(id: ShelfId, name: &str, parent: Option<ShelfId>) -> ShelfData {
+        ShelfData {
+            id: id.to_string(),
+            name: name.into(),
+            parent_id: parent.map(|p| p.to_string()),
+            sort_order: 0,
+            is_pinned: false,
+        }
+    }
+
+    fn data_of(shelves: Vec<ShelfData>) -> ExportData {
+        ExportData {
+            version: EXCHANGE_VERSION.into(),
+            exported_at: "2026-01-05T12:00:00Z".into(),
+            shelves,
+            items: Vec::new(),
+        }
+    }
+
+    /// 親をたどってルートに着くこと。着かない棚はツリーに出ない。
+    fn reaches_the_root(shelves: &dyn ShelfRepository, id: ShelfId) -> bool {
+        let mut current = Some(id);
+        for _ in 0..100 {
+            match current {
+                None => return true,
+                Some(id) => current = shelves.get(id).and_then(|s| s.parent_id()),
+            }
+        }
+        false
+    }
+
+    #[test]
+    fn a_loop_of_shelves_is_cut_so_that_every_shelf_stays_reachable() {
+        let (a, b, c) = (ShelfId::new(), ShelfId::new(), ShelfId::new());
+        let data = data_of(vec![
+            shelf_data(a, "A", Some(c)),
+            shelf_data(b, "B", Some(a)),
+            shelf_data(c, "C", Some(b)),
+        ]);
+
+        let (shelves, items) = empty();
+        let summary = import_data(&shelves, &items, &data, ImportMode::Merge);
+
+        assert_eq!(summary.shelves_imported, 3, "棚は失わない");
+        for id in [a, b, c] {
+            assert!(reaches_the_root(&shelves, id));
+        }
+        // 切るのは 1 か所だけで、残りの親子は保つ
+        let roots = shelves.children(None).len();
+        assert_eq!(roots, 1);
+    }
+
+    #[test]
+    fn a_shelf_that_is_its_own_parent_goes_to_the_root() {
+        let a = ShelfId::new();
+        let (shelves, items) = empty();
+
+        import_data(
+            &shelves,
+            &items,
+            &data_of(vec![shelf_data(a, "A", Some(a))]),
+            ImportMode::Merge,
+        );
+
+        assert_eq!(shelves.get(a).unwrap().parent_id(), None);
     }
 }

@@ -50,12 +50,21 @@ impl SimpleResult {
         }
     }
 
-    fn failed(message: impl Into<String>) -> Self {
+    pub(crate) fn failed(message: impl Into<String>) -> Self {
         Self {
             ok: false,
             message: Some(message.into()),
         }
     }
+}
+
+/// 読み取り専用で開いているときに、更新を断る文言。
+/// 断らずに進めるとメモリの中だけが変わり、終了したときに黙って消える。
+pub(crate) fn read_only_message(state: &AppState) -> Option<&'static str> {
+    state
+        .store
+        .is_read_only()
+        .then_some("読み取り専用で開いているため、変更できません。Shelfy を更新してください。")
 }
 
 fn shelf_failed(message: &str) -> ShelfResult {
@@ -98,6 +107,9 @@ pub fn create_shelf(
     parent_id: Option<String>,
 ) -> Result<ShelfResult, String> {
     use shelfy::usecases::shelves::{create_shelf as run, CreateShelfResult};
+    if let Some(message) = read_only_message(&state) {
+        return Ok(shelf_failed(message));
+    }
 
     let parent = match parent_id {
         Some(id) => Some(parse_shelf(&id)?),
@@ -121,6 +133,9 @@ pub fn rename_shelf(
     name: String,
 ) -> Result<ShelfResult, String> {
     use shelfy::usecases::shelves::{rename_shelf as run, RenameShelfResult};
+    if let Some(message) = read_only_message(&state) {
+        return Ok(shelf_failed(message));
+    }
     let id = parse_shelf(&shelf_id)?;
 
     Ok(match run(state.store.as_ref(), id, &name) {
@@ -140,6 +155,9 @@ pub fn move_shelf(
     parent_id: Option<String>,
 ) -> Result<SimpleResult, String> {
     use shelfy::usecases::shelves::{move_shelf as run, MoveShelfResult};
+    if let Some(message) = read_only_message(&state) {
+        return Ok(SimpleResult::failed(message));
+    }
     let id = parse_shelf(&shelf_id)?;
     let parent = match parent_id {
         Some(p) => Some(parse_shelf(&p)?),
@@ -161,6 +179,9 @@ pub fn move_shelf(
 #[tauri::command]
 pub fn delete_shelf(state: State<'_, AppState>, shelf_id: String) -> Result<SimpleResult, String> {
     use shelfy::usecases::shelves::{delete_shelf as run, DeleteShelfResult};
+    if let Some(message) = read_only_message(&state) {
+        return Ok(SimpleResult::failed(message));
+    }
     let id = parse_shelf(&shelf_id)?;
 
     Ok(match run(state.store.as_ref(), state.store.as_ref(), id) {
@@ -182,6 +203,9 @@ pub fn toggle_pin_shelf(
     shelf_id: String,
 ) -> Result<ShelfResult, String> {
     use shelfy::usecases::shelves::{toggle_pin_shelf as run, TogglePinShelfResult};
+    if let Some(message) = read_only_message(&state) {
+        return Ok(shelf_failed(message));
+    }
     let id = parse_shelf(&shelf_id)?;
 
     Ok(match run(state.store.as_ref(), id) {
@@ -199,6 +223,9 @@ pub fn reorder_shelves(
     ordered_ids: Vec<String>,
 ) -> Result<SimpleResult, String> {
     use shelfy::usecases::shelves::{reorder_shelves as run, ReorderShelvesResult};
+    if let Some(message) = read_only_message(&state) {
+        return Ok(SimpleResult::failed(message));
+    }
     let ids = ordered_ids
         .iter()
         .map(|id| parse_shelf(id))
@@ -260,6 +287,12 @@ pub fn add_items(
     targets: Vec<String>,
 ) -> Result<AddItemsResult, String> {
     use shelfy::usecases::items::{add_item, AddItemResult};
+    if let Some(message) = read_only_message(&state) {
+        return Ok(AddItemsResult {
+            added: Vec::new(),
+            skipped: vec![message.to_string()],
+        });
+    }
     let shelf = parse_shelf(&shelf_id)?;
 
     let mut added = Vec::new();
@@ -300,6 +333,9 @@ pub fn add_url(
     display_name: String,
 ) -> Result<ItemResult, String> {
     use shelfy::usecases::items::{add_item, AddItemResult};
+    if let Some(message) = read_only_message(&state) {
+        return Ok(item_failed(message));
+    }
     let shelf = parse_shelf(&shelf_id)?;
 
     if !is_supported_url(&url) {
@@ -342,6 +378,9 @@ pub fn add_url(
 #[tauri::command]
 pub fn remove_item(state: State<'_, AppState>, item_id: String) -> Result<SimpleResult, String> {
     use shelfy::usecases::items::{remove_item as run, RemoveItemResult};
+    if let Some(message) = read_only_message(&state) {
+        return Ok(SimpleResult::failed(message));
+    }
     let id = parse_item(&item_id)?;
 
     Ok(match run(state.store.as_ref(), id) {
@@ -359,6 +398,9 @@ pub fn rename_item(
     name: String,
 ) -> Result<ItemResult, String> {
     use shelfy::usecases::items::{rename_item as run, RenameItemResult};
+    if let Some(message) = read_only_message(&state) {
+        return Ok(item_failed(message));
+    }
     let id = parse_item(&item_id)?;
 
     Ok(match run(state.store.as_ref(), id, &name) {
@@ -378,6 +420,9 @@ pub fn update_item_memo(
     memo: Option<String>,
 ) -> Result<ItemResult, String> {
     use shelfy::usecases::items::{update_item_memo as run, UpdateItemMemoResult};
+    if let Some(message) = read_only_message(&state) {
+        return Ok(item_failed(message));
+    }
     let id = parse_item(&item_id)?;
     // 空文字は「メモなし」として扱う
     let memo = memo.filter(|m| !m.trim().is_empty());
@@ -398,6 +443,9 @@ pub fn move_item_to_shelf(
     shelf_id: String,
 ) -> Result<SimpleResult, String> {
     use shelfy::usecases::items::{move_item_to_shelf as run, MoveItemToShelfResult};
+    if let Some(message) = read_only_message(&state) {
+        return Ok(SimpleResult::failed(message));
+    }
     let item = parse_item(&item_id)?;
     let shelf = parse_shelf(&shelf_id)?;
 
@@ -423,6 +471,9 @@ pub fn reorder_items(
     ordered_ids: Vec<String>,
 ) -> Result<SimpleResult, String> {
     use shelfy::usecases::items::{reorder_items as run, ReorderItemsResult};
+    if let Some(message) = read_only_message(&state) {
+        return Ok(SimpleResult::failed(message));
+    }
     let ids = ordered_ids
         .iter()
         .map(|id| parse_item(id))
@@ -466,6 +517,9 @@ pub fn import_data(
     replace_all: bool,
 ) -> Result<SimpleResult, String> {
     use shelfy::usecases::transfer::{import_data as run, ExportData, ImportMode};
+    if let Some(message) = read_only_message(&state) {
+        return Ok(SimpleResult::failed(message));
+    }
 
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
@@ -509,6 +563,8 @@ pub fn import_data(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use shelfy::adapters::store::StorePaths;
+    use tauri::Manager;
     use tempfile::TempDir;
 
     // ---- 種別の判定と既定の表示名（SPECIFICATION.md 第 9.3 節）----
@@ -621,5 +677,84 @@ mod tests {
         ] {
             assert!(!is_supported_url(rejected), "{rejected:?} は受け付けない");
         }
+    }
+
+    // ---- 読み取り専用（DATA_MIGRATION.md 第 4 節）----
+
+    /// 新しい版数のファイルを開いたときは、すべての更新を断り、何も変えない。
+    #[test]
+    fn every_change_is_refused_while_read_only() {
+        const SHELF: &str = "9f1c2d3e-4a5b-6c7d-8e9f-0a1b2c3d4e5f";
+        const ITEM: &str = "1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d";
+        let dir = TempDir::new().unwrap();
+        let paths = StorePaths::in_dir(dir.path());
+        let data = serde_json::json!({
+            "schemaVersion": 999,
+            "savedAt": "2026-01-05T12:00:00Z",
+            "shelves": [{ "id": SHELF, "name": "仕事", "sortOrder": 0, "isPinned": false }],
+            "items": [{
+                "id": ITEM, "shelfId": SHELF, "type": 0, "target": "C:\\a.txt",
+                "displayName": "a", "sortOrder": 0, "createdAt": "2026-01-05T12:00:00Z"
+            }],
+        });
+        std::fs::write(&paths.main, data.to_string()).unwrap();
+        let import_from = dir.path().join("import.json");
+        std::fs::write(
+            &import_from,
+            r#"{"version":"1.0","exportedAt":"","shelves":[],"items":[]}"#,
+        )
+        .unwrap();
+
+        let app = tauri::test::mock_app();
+        app.manage(AppState::open(paths));
+        let state = || app.state::<AppState>();
+        let contents = || {
+            let s = state();
+            let e = shelfy::usecases::transfer::export_data(
+                s.store.as_ref(),
+                s.store.as_ref(),
+                &s.clock,
+            );
+            (e.shelves, e.items)
+        };
+        let before = contents();
+        let (shelf, item) = (|| SHELF.to_string(), || ITEM.to_string());
+
+        let refused = [
+            create_shelf(state(), "新".into(), None).unwrap().message,
+            rename_shelf(state(), shelf(), "新".into()).unwrap().message,
+            move_shelf(state(), shelf(), None).unwrap().message,
+            delete_shelf(state(), shelf()).unwrap().message,
+            toggle_pin_shelf(state(), shelf()).unwrap().message,
+            reorder_shelves(state(), vec![shelf()]).unwrap().message,
+            add_items(state(), shelf(), vec!["C:\\b.txt".into()])
+                .unwrap()
+                .skipped
+                .pop(),
+            add_url(state(), shelf(), "https://example.com".into(), "".into())
+                .unwrap()
+                .message,
+            remove_item(state(), item()).unwrap().message,
+            rename_item(state(), item(), "新".into()).unwrap().message,
+            update_item_memo(state(), item(), Some("新".into()))
+                .unwrap()
+                .message,
+            move_item_to_shelf(state(), item(), shelf())
+                .unwrap()
+                .message,
+            reorder_items(state(), vec![item()]).unwrap().message,
+            import_data(state(), import_from.display().to_string(), true)
+                .unwrap()
+                .message,
+        ];
+
+        for (index, message) in refused.iter().enumerate() {
+            let message = message.as_deref().unwrap_or_default();
+            assert!(
+                message.contains("読み取り専用"),
+                "{index} 番目: {message:?}"
+            );
+        }
+        assert_eq!(contents(), before);
     }
 }

@@ -274,6 +274,21 @@ pub(crate) fn with_shelf_names(
         .collect()
 }
 
+/// 棚ごとにまとめ、棚の中は並び順にする（doc/SPECIFICATION.md 第 7.3 節）。
+/// ストアの走査順は決まらないため、並べないと呼ぶたびに順序が変わりうる。
+pub(crate) fn group_by_shelf(mut found: Vec<ItemWithShelf>) -> Vec<ItemWithShelf> {
+    found.sort_by(|a, b| {
+        a.shelf_name
+            .cmp(&b.shelf_name)
+            // 同じ名前の棚が混ざらないようにする
+            .then_with(|| a.item.shelf_id().cmp(&b.item.shelf_id()))
+            .then_with(|| a.item.sort_order().cmp(&b.item.sort_order()))
+            .then_with(|| a.item.display_name().cmp(b.item.display_name()))
+            .then_with(|| a.item.id().cmp(&b.item.id()))
+    });
+    found
+}
+
 /// 最近起動した Item を、最終アクセス日時の降順で返す
 pub fn get_recent_items(
     items: &dyn ItemRepository,
@@ -295,7 +310,7 @@ pub fn get_missing_items(
         .into_iter()
         .filter(|i| !checker.exists(i.target()))
         .collect();
-    with_shelf_names(shelves, missing)
+    group_by_shelf(with_shelf_names(shelves, missing))
 }
 
 #[cfg(test)]
@@ -736,5 +751,34 @@ mod tests {
         assert_eq!(missing.len(), 1);
         assert_eq!(missing[0].item.id(), i.id());
         assert_eq!(missing[0].shelf_name, UNKNOWN_SHELF);
+    }
+
+    #[test]
+    fn missing_items_are_grouped_by_shelf() {
+        let f = fixture();
+        let other = match create_shelf(&f.shelves, "個人", None) {
+            CreateShelfResult::Success { shelf } => shelf.id(),
+            o => panic!("{o:?}"),
+        };
+        let add_to = |shelf, target: &str| {
+            added(add_item(
+                &f.items,
+                &f.shelves,
+                &f.clock,
+                shelf,
+                ItemType::File,
+                target,
+                target,
+            ));
+        };
+        add_to(f.shelf, "a");
+        add_to(other, "b");
+        add_to(f.shelf, "c");
+        add_to(other, "d");
+
+        let missing = get_missing_items(&f.items, &f.shelves, &FakeExistenceChecker::none());
+
+        let order: Vec<&str> = missing.iter().map(|r| r.item.display_name()).collect();
+        assert_eq!(order, vec!["a", "c", "b", "d"]);
     }
 }

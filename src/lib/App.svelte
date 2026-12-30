@@ -4,7 +4,7 @@
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import { open as openFile, save as saveFile } from "@tauri-apps/plugin-dialog";
 
-  import { ipc, onExistenceUpdated, onHotkeyUnavailable, onWindowShown } from "./ipc";
+  import { ipc, onExistenceUpdated, onWindowShown } from "./ipc";
   import type { ItemView, SettingsView, ShelfView } from "./ipc";
   import { ICON } from "./icons";
   import appIcon from "../../src-tauri/icons/source-16.svg";
@@ -41,6 +41,8 @@
     void ipc.checkExistence(list.map((i) => i.id));
   }
   let settings = $state<SettingsView | null>(null);
+  /** 「見つからない項目」の確認を待っているか */
+  let checking = $state(false);
 
   let searchBox: HTMLInputElement | null = $state(null);
   let moreButton: HTMLButtonElement | null = $state(null);
@@ -146,12 +148,26 @@
   // 一覧を読み込む関数はステータスに触らない。
   // 件数は見出しに、空であることは空状態に出すので、直前の操作の結果を上書きしないようにする。
 
+  /**
+   * 一覧の読み込みを始める。返す関数は、その読み込みがまだ最新かを答える。
+   * 遅れて届いた古い結果で、あとから開いた一覧を上書きしないために使う。
+   */
+  let latestView = 0;
+  function beginView(): () => boolean {
+    window.clearTimeout(searchTimer);
+    const view = ++latestView;
+    return () => view === latestView;
+  }
+
   async function loadCurrentShelf() {
+    const isLatest = beginView();
     if (!selectedShelfId) {
       items = [];
       return;
     }
-    items = await ipc.loadItems(selectedShelfId);
+    const found = await ipc.loadItems(selectedShelfId);
+    if (!isLatest()) return;
+    items = found;
     if (!items.some((i) => i.id === selectedItemId)) selectedItemId = null;
     checkExistenceOf(items);
   }
@@ -181,7 +197,10 @@
       return;
     }
     mode = "search";
-    items = await ipc.search(query);
+    const isLatest = beginView();
+    const found = await ipc.search(query);
+    if (!isLatest()) return;
+    items = found;
     checkExistenceOf(items);
   }
 
@@ -194,16 +213,32 @@
   async function showRecent() {
     mode = "recent";
     query = "";
-    items = await ipc.recentItems();
+    const isLatest = beginView();
+    const found = await ipc.recentItems();
+    if (!isLatest()) return;
+    items = found;
     checkExistenceOf(items);
   }
 
   async function showMissing() {
+    // 切断されたネットワークドライブがあると長く待つので、前の一覧を残さずに確認中と示す。
+    // 開き直しのときは、いまの一覧を出したまま待つ。
+    if (mode !== "missing") items = [];
     mode = "missing";
     query = "";
-    items = await ipc.missingItems();
-    // この一覧はすべて欠損している。背景の確認が届けば、そちらで上書きされる。
-    missing = new Set(items.map((i) => i.id));
+    const isLatest = beginView();
+    checking = true;
+    try {
+      const found = await ipc.missingItems();
+      if (!isLatest()) return;
+      items = found;
+      // この一覧はすべて欠損している。背景の確認が届けば、そちらで上書きされる。
+      missing = new Set(items.map((i) => i.id));
+    } catch {
+      if (isLatest()) status = "参照先を確認できませんでした。";
+    } finally {
+      if (isLatest()) checking = false;
+    }
   }
 
   // ------------------------------------------------------------ 起動
@@ -270,7 +305,7 @@
       async () => {
         const result = await ipc.deleteShelf(shelf.id);
         status = result.message ?? "削除しました";
-        if (selectedShelfId === shelf.id) selectedShelfId = null;
+        if (result.ok && selectedShelfId === shelf.id) selectedShelfId = null;
         await reloadShelves();
         await refreshView();
       },
@@ -395,6 +430,8 @@
     items = ordered;
     const result = await ipc.reorderItems(ordered.map((i) => i.id));
     if (result.message) status = result.message;
+    // 先に動かして見せているので、断られたら元の並びに戻す
+    if (!result.ok) await refreshView();
   }
 
   /** ポインタでの並び替え（doc/ARCHITECTURE.md 第 9 節） */
@@ -409,6 +446,7 @@
     items = ordered;
     const result = await ipc.reorderItems(ordered.map((i) => i.id));
     status = result.message ?? "並び替えました";
+    if (!result.ok) await refreshView();
   }
 
   // ------------------------------------------------------------ データ
@@ -697,7 +735,6 @@
     });
 
     await onWindowShown(() => searchBox?.focus());
-    await onHotkeyUnavailable((message) => (status = message));
 
     searchBox?.focus();
   });
@@ -782,7 +819,7 @@
       {#if hasHeading}
         <div class="listhead">
           <span class="title">{title}</span>
-          {#if loaded}<span class="count">{items.length} 件</span>{/if}
+          {#if loaded && !(mode === "missing" && checking)}<span class="count">{items.length} 件</span>{/if}
           {#if readOnly}
             <span class="badge">読み取り専用</span>
           {/if}
@@ -842,6 +879,8 @@
         </EmptyState>
       {:else if mode === "recent"}
         <EmptyState title="まだ開いた項目がありません" />
+      {:else if checking}
+        <EmptyState title="参照先を確認しています…" />
       {:else}
         <EmptyState title="見つからない項目はありません" />
       {/if}

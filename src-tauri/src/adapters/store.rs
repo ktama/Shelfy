@@ -16,6 +16,7 @@ use time::OffsetDateTime;
 
 use crate::domain::{Item, ItemId, Shelf, ShelfId};
 use crate::ports::{ItemRepository, SettingsRepository, ShelfRepository};
+use crate::usecases::shelves::detach_if_looped;
 use crate::usecases::transfer::{
     format_time, item_from_data, item_to_data, shelf_from_data, shelf_to_data, ItemData, ShelfData,
 };
@@ -116,6 +117,8 @@ struct Inner {
     items: HashMap<ItemId, Item>,
     settings: BTreeMap<String, String>,
     dirty: bool,
+    /// 変更のたびに増える番号。書き出しているあいだに変更が入ったかを見分ける。
+    revision: u64,
     /// 最後に変更した時刻。保存を先延ばしする判断に使う。
     changed_at: Option<Instant>,
     /// 新しい版数のファイルを読んだときは書き戻さない
@@ -129,6 +132,7 @@ impl Inner {
             items: HashMap::new(),
             settings: BTreeMap::new(),
             dirty: false,
+            revision: 0,
             changed_at: None,
             read_only: false,
         }
@@ -136,6 +140,7 @@ impl Inner {
 
     fn touch(&mut self) {
         self.dirty = true;
+        self.revision += 1;
         self.changed_at = Some(Instant::now());
     }
 }
@@ -144,6 +149,9 @@ impl Inner {
 pub struct JsonStore {
     paths: StorePaths,
     inner: Mutex<Inner>,
+    /// 書き出しを 1 つずつにする鍵。
+    /// 定期保存と操作の直後の保存は別のスレッドから来て、同じ一時ファイルを使う。
+    saving: Mutex<()>,
 }
 
 impl JsonStore {
@@ -152,6 +160,7 @@ impl JsonStore {
         let store = Self {
             paths,
             inner: Mutex::new(Inner::empty()),
+            saving: Mutex::new(()),
         };
         let outcome = store.load_into_memory();
         (store, outcome)
@@ -197,6 +206,8 @@ impl JsonStore {
             }
         }
         inner.settings = snapshot.settings;
+        drop(inner);
+        self.cut_shelf_loops();
 
         if read_only {
             LoadOutcome::ReadOnly {
@@ -204,6 +215,18 @@ impl JsonStore {
             }
         } else {
             outcome
+        }
+    }
+
+    /// 親子が輪になった棚をルート直下へ移す。2.0.0 で取り込んだデータに残りうる。
+    fn cut_shelf_loops(&self) {
+        let mut shelves = ShelfRepository::all(self);
+        // どこで切るかが起動のたびに変わらないようにする
+        shelves.sort_by_key(|s| s.id());
+        for mut shelf in shelves {
+            if detach_if_looped(self, &mut shelf) {
+                ShelfRepository::update(self, shelf);
+            }
         }
     }
 
@@ -247,25 +270,38 @@ impl JsonStore {
     }
 
     fn write_if_needed(&self, delay: Duration) -> io::Result<bool> {
-        let snapshot = {
-            let inner = self.inner.lock().unwrap();
-            if !inner.dirty || inner.read_only {
-                return Ok(false);
-            }
-            if let Some(changed_at) = inner.changed_at {
-                if changed_at.elapsed() < delay {
-                    return Ok(false);
-                }
-            }
-            self.snapshot_locked(&inner)
+        let _saving = self.saving.lock().unwrap();
+        let Some((snapshot, revision)) = self.begin_save(delay) else {
+            return Ok(false);
         };
-
         self.write_atomically(&snapshot)?;
-
-        let mut inner = self.inner.lock().unwrap();
-        inner.dirty = false;
-        inner.changed_at = None;
+        self.finish_save(revision);
         Ok(true)
+    }
+
+    /// 書き出すべき変更があれば、その内容と番号を取り出す
+    fn begin_save(&self, delay: Duration) -> Option<(Snapshot, u64)> {
+        let inner = self.inner.lock().unwrap();
+        if !inner.dirty || inner.read_only {
+            return None;
+        }
+        if let Some(changed_at) = inner.changed_at {
+            if changed_at.elapsed() < delay {
+                return None;
+            }
+        }
+        Some((self.snapshot_locked(&inner), inner.revision))
+    }
+
+    /// 保存済みの印を付ける。
+    /// 書き出しているあいだに入った変更はファイルに載っていないので、
+    /// そのときは未保存のまま残し、次の保存に任せる。
+    fn finish_save(&self, revision: u64) {
+        let mut inner = self.inner.lock().unwrap();
+        if inner.revision == revision {
+            inner.dirty = false;
+            inner.changed_at = None;
+        }
     }
 
     fn snapshot_locked(&self, inner: &Inner) -> Snapshot {
@@ -817,5 +853,75 @@ mod tests {
         SettingsRepository::remove(&store, "存在しないキー");
 
         assert!(!store.is_dirty());
+    }
+
+    // --- 親子の輪 ---
+
+    /// 2.0.0 は輪になったファイルも取り込めたので、保存済みのデータにも残りうる。
+    #[test]
+    fn a_loop_of_shelves_in_the_saved_file_is_cut_on_load() {
+        let dir = TempDir::new().unwrap();
+        let paths = StorePaths::in_dir(dir.path());
+        let (a, b) = (ShelfId::new(), ShelfId::new());
+        let shelf = |id: ShelfId, parent: ShelfId| ShelfData {
+            id: id.to_string(),
+            name: "棚".into(),
+            parent_id: Some(parent.to_string()),
+            sort_order: 0,
+            is_pinned: false,
+        };
+        let snapshot = Snapshot {
+            schema_version: SCHEMA_VERSION,
+            saved_at: "2026-01-05T12:00:00Z".into(),
+            shelves: vec![shelf(a, b), shelf(b, a)],
+            items: Vec::new(),
+            settings: BTreeMap::new(),
+        };
+        fs::write(&paths.main, serde_json::to_string(&snapshot).unwrap()).unwrap();
+
+        let (store, outcome) = JsonStore::load(paths);
+
+        assert_eq!(outcome, LoadOutcome::Loaded);
+        assert_eq!(ShelfRepository::all(&store).len(), 2);
+        assert_eq!(store.children(None).len(), 1, "1 か所だけ切る");
+    }
+
+    // --- 保存と変更の競合 ---
+
+    #[test]
+    fn a_change_made_while_writing_is_saved_the_next_time() {
+        let (dir, store) = new_store();
+        seed(&store);
+
+        let (snapshot, revision) = store.begin_save(Duration::ZERO).unwrap();
+        create_shelf(&store, "書き出し中に作った棚", None);
+        store.write_atomically(&snapshot).unwrap();
+        store.finish_save(revision);
+
+        assert!(store.is_dirty(), "載っていない変更を保存済みにしない");
+        assert!(store.flush().unwrap());
+        let (reloaded, _) = JsonStore::load(StorePaths::in_dir(dir.path()));
+        assert_eq!(ShelfRepository::all(&reloaded).len(), 2);
+    }
+
+    /// 定期保存と操作の直後の保存が重なっても、互いの一時ファイルを壊さない。
+    #[test]
+    fn saving_from_two_threads_at_once_loses_nothing() {
+        let (dir, store) = new_store();
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    for n in 0..20 {
+                        create_shelf(&store, &format!("棚 {n}"), None);
+                        store.flush().expect("保存できること");
+                    }
+                });
+            }
+        });
+        store.flush().unwrap();
+
+        let (reloaded, outcome) = JsonStore::load(StorePaths::in_dir(dir.path()));
+        assert_eq!(outcome, LoadOutcome::Loaded);
+        assert_eq!(ShelfRepository::all(&reloaded).len(), 40);
     }
 }

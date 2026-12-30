@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use time::OffsetDateTime;
 
 use crate::domain::{Item, ItemId, Shelf, ShelfId};
+use crate::hotkey::HotkeySpec;
 
 pub trait ShelfRepository {
     fn get(&self, id: ShelfId) -> Option<Shelf>;
@@ -53,6 +54,14 @@ pub trait ExistenceChecker {
 pub trait HotkeyHoldState {
     /// ホットキーの修飾キーが押されたままかどうか
     fn is_held(&self) -> bool;
+}
+
+/// グローバルホットキーの登録
+pub trait HotkeyRegistrar {
+    fn is_registered(&self, spec: &HotkeySpec) -> bool;
+    /// 登録できなければ、ログに残すための理由を返す
+    fn register(&self, spec: &HotkeySpec) -> Result<(), String>;
+    fn unregister(&self, spec: &HotkeySpec);
 }
 
 pub trait Clock {

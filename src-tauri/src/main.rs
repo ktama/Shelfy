@@ -177,10 +177,9 @@ fn register_hotkey(app: &tauri::App, shortcut: &Shortcut) {
         state.logger.warn(&format!(
             "ホットキーを登録できませんでした（他のアプリが使っている可能性があります）: {e}"
         ));
-        let _ = app.emit(
-            "hotkey-unavailable",
-            "ホットキーを登録できませんでした。トレイアイコンから呼び出せます。",
-        );
+        state.set_hotkey_warning(Some(
+            "ホットキーを登録できませんでした。トレイアイコンから呼び出せます。".into(),
+        ));
     }
 }
 

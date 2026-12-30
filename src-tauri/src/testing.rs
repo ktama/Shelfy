@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use time::OffsetDateTime;
 
 use crate::domain::{Item, ItemId, Shelf, ShelfId};
+use crate::hotkey::HotkeySpec;
 use crate::ports::*;
 
 // ---------------------------------------------------------------- 永続化
@@ -318,6 +319,43 @@ impl FakeHotkeyHoldState {
 impl HotkeyHoldState for FakeHotkeyHoldState {
     fn is_held(&self) -> bool {
         self.held
+    }
+}
+
+/// 他のアプリが使っている組み合わせを決めておける登録先
+pub struct FakeHotkeyRegistrar {
+    taken: Vec<HotkeySpec>,
+    registered: RefCell<Vec<HotkeySpec>>,
+}
+
+impl FakeHotkeyRegistrar {
+    pub fn new(registered: Vec<HotkeySpec>, taken: Vec<HotkeySpec>) -> Self {
+        Self {
+            taken,
+            registered: RefCell::new(registered),
+        }
+    }
+
+    pub fn registered(&self) -> Vec<HotkeySpec> {
+        self.registered.borrow().clone()
+    }
+}
+
+impl HotkeyRegistrar for FakeHotkeyRegistrar {
+    fn is_registered(&self, spec: &HotkeySpec) -> bool {
+        self.registered.borrow().contains(spec)
+    }
+
+    fn register(&self, spec: &HotkeySpec) -> Result<(), String> {
+        if self.taken.contains(spec) || self.is_registered(spec) {
+            return Err("already registered".into());
+        }
+        self.registered.borrow_mut().push(spec.clone());
+        Ok(())
+    }
+
+    fn unregister(&self, spec: &HotkeySpec) {
+        self.registered.borrow_mut().retain(|s| s != spec);
     }
 }
 

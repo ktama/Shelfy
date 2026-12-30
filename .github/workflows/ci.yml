@@ -74,6 +74,9 @@ jobs:
 
       # --- フロントエンド ---
 
+      - name: Test frontend
+        run: npm test
+
       # 型検査とビルド。tauri build は release のみで行う（時間がかかるため）
       - name: Check and build frontend
         run: npm run build

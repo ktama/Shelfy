@@ -100,8 +100,11 @@ npm run tauri dev
 # 実行ファイルを作る
 npm run tauri build -- --no-bundle
 
-# バックエンドのテスト（169 件）
+# バックエンドのテスト（183 件）
 cd src-tauri && cargo test
+
+# フロントエンドのテスト（4 件）
+npm test
 ```
 
 実データに触れずに動かしたいときは、環境変数 `SHELFY_DATA_DIR` で保存先を差し替えられます。

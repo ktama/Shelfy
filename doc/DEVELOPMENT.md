@@ -32,6 +32,9 @@ npm run tauri build -- --no-bundle
 
 # フロントエンドの型検査とビルド
 npm run build
+
+# フロントエンドのテスト
+npm test
 ```
 
 バックエンド側は `src-tauri` で作業する。
@@ -95,23 +98,23 @@ Tauri はウィンドウの既定のアイコンに先頭の 1 枚を使うた�
 
 ### 3.1 現状
 
-src-tauri で 169 個、移行ツールで 3 個、合わせて 172 個。
+src-tauri で 183 個、移行ツールで 3 個、フロントエンドで 4 個、合わせて 190 個。
 
 | 置き場所                       | 件数 | 対象                                     |
 | ------------------------------ | ---- | ---------------------------------------- |
 | `src/domain.rs`                | 11   | 不変条件、識別子、種別、参照の同一判定   |
 | `src/hotkey.rs`                | 10   | ホットキー文字列の解析と正規化           |
-| `src/usecases/items.rs`        | 21   | Item のユースケース                      |
+| `src/usecases/items.rs`        | 22   | Item のユースケース                      |
 | `src/usecases/shelves.rs`      | 16   | Shelf のユースケース                     |
-| `src/usecases/search.rs`       | 21   | クエリの解析と一致規則                   |
+| `src/usecases/search.rs`       | 22   | クエリの解析と一致規則                   |
 | `src/usecases/launch.rs`       | 8    | 起動、親フォルダ、起動後の画面制御       |
-| `src/usecases/transfer.rs`     | 17   | Export と Import、日時の往復             |
-| `src/usecases/settings.rs`     | 7    | 設定の既定値と、解析できない値の扱い     |
-| `src/adapters/store.rs`        | 14   | 読み書き、原子的置き換え、破損からの回復 |
+| `src/usecases/transfer.rs`     | 19   | Export と Import、日時の往復             |
+| `src/usecases/settings.rs`     | 11   | 設定の既定値と、解析できない値の扱い     |
+| `src/adapters/store.rs`        | 17   | 読み書き、原子的置き換え、破損からの回復 |
 | `src/adapters/existence.rs`    | 5    | 存在確認のキャッシュと失効               |
 | `src/adapters/windows.rs`      | 7    | Win32 連携の薄い部分                     |
-| `src/commands.rs`              | 8    | 画面へ渡す形の契約と識別子の読み取り     |
-| `src/mutations.rs`             | 10   | 取り込み時の種別判定と URL の検査        |
+| `src/commands.rs`              | 10   | 画面へ渡す形の契約と識別子の読み取り     |
+| `src/mutations.rs`             | 11   | 取り込み時の種別判定と URL の検査        |
 | `src/tray.rs`                  | 2    | トレイ画像の大きさとテーマごとの選択     |
 | `tests/usecases_over_files.rs` | 6    | 実物のストアを使ったファイル越しの往復   |
 | `tests/performance.rs`         | 4    | 1,000 件での検索応答（第 5.3 節）        |
@@ -163,7 +166,9 @@ v1.0.0 の形の SQLite を組み立てて変換し、交換形式になるこ�
 ### 3.3 フロントエンド
 
 `npm run build` が `svelte-check` を先に走らせる。
-型検査だけで、UI の自動テストは持たない。
+画面を動かす自動テストは持たない。
+画面から切り離せる計算だけを `tests/` に置き、`npm test` で確かめる。
+Node.js の標準の仕組みで走るので、依存は増えない。
 
 表示の分岐は画面での確認に任せる。
 分岐を増やすなら、その判断をバックエンドのユースケースへ寄せられないかを先に考える。
@@ -212,6 +217,7 @@ release ビルドの実行ファイルを、`SHELFY_DATA_DIR` を差し替えた
 - [ ] `type:` に不正な値を入れても検索が壊れない
 - [ ] 検索中に Shelf を選ぶと通常モードに戻り、その Shelf の内容が出る
 - [ ] 参照先が存在しない Item に警告が付き、欠損一覧に出る
+- [ ] 矢印キーで選択を動かすと、選んだ行が見えるように一覧が送られる
 - [ ] 最近一覧が起動順に並び、表示件数の設定が効く
 
 ### 4.4 データ
@@ -226,6 +232,7 @@ release ビルドの実行ファイルを、`SHELFY_DATA_DIR` を差し替えた
 ### 4.5 設定と表示
 
 - [ ] ホットキーの変更が再起動なしで反映される
+- [ ] 他のアプリが使っているホットキーを選ぶと断られ、元のホットキーが使える
 - [ ] ウィンドウサイズの変更が保存され、次の起動で復元される
 - [ ] 起動時に表示しない設定が効く
 - [ ] OS のライトとダークの切り替えに追従する
@@ -312,7 +319,7 @@ Get-Process -Id $ids | Measure-Object WorkingSet64 -Sum | Select-Object -ExpandP
 
 | 場面             | 走るもの                                                                       |
 | ---------------- | ------------------------------------------------------------------------------ |
-| push と PR       | `cargo fmt --check`、`cargo clippy -D warnings`、`cargo test`、`npm run build` |
+| push と PR       | `cargo fmt --check`、`cargo clippy -D warnings`、`cargo test`、`npm test`、`npm run build` |
 | 同上             | 移行ツールにも同じ 3 つを走らせる                                              |
 | 同上（別ジョブ） | `cargo audit`（本体と移行ツール）、`npm audit --audit-level=high`              |
 | `v*` タグ        | テスト、release ビルド、サイズ検査、zip 化、GitHub Release の作成              |
